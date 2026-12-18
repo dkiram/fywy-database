@@ -1248,6 +1248,20 @@ applicationsRouter.patch(
             hasCable(packageResult.rows[0].service_type) ? Math.max(0, Number(application.additional_box) || 0) : 0,
           ]
         );
+        // Billing generates charges from effective-dated rates, not the profile
+        // fee. Keep this in the activation transaction so an account cannot go
+        // live without its initial billing rate. Read the stored activation date
+        // to use the same Jamaica-date default and any confirmed custom fee.
+        await client.query(
+          `INSERT INTO public.customer_rate_history (
+             customer_id, package_id, monthly_fee, effective_date, reason,
+             changed_by_employee_id, is_legacy_estimate, source_key
+           )
+           SELECT customer_id, package_id, monthly_fee, activation_date,
+                  $2, $3, FALSE, 'activation-rate:' || customer_id::TEXT
+           FROM public.customers WHERE customer_id = $1;`,
+          [customerId, `Initial rate at activation from application #${applicationId}`, employee.employeeId],
+        );
         createdCustomer = true;
 
         // A newly activated customer starts its permanent history at Active.
