@@ -128,6 +128,14 @@ function Sidebar({ open, onClose }: SidebarProps) {
             label="Applications"
           />
 
+          {(isAdmin || employee?.role === "head_office") && (
+            <NavItem
+              to="/website-messages"
+              icon="mail"
+              label="Website Messages"
+            />
+          )}
+
           {!isBranchStaff && (
             <NavItem
               to="/account-operations"

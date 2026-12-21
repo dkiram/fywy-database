@@ -7,6 +7,7 @@ import CustomerProfilePage from "./pages/CustomerProfilePage";
 import EditCustomerProfilePage from "./pages/EditCustomerProfilePage";
 import DashboardPage from "./pages/DashboardPage";
 import ApplicationsPage from "./pages/ApplicationsPage";
+import WebsiteMessagesPage from "./pages/WebsiteMessagesPage";
 import ServiceRequestsPage from "./pages/ServiceRequestsPage";
 import PoleBoxesPage from "./pages/PoleBoxesPage";
 import ReportsPage from "./pages/ReportsPage";
@@ -98,6 +99,17 @@ function App() {
         <ApplicationsPage />
       </AppLayout>
     </ProtectedRoute>
+    }
+  />
+
+  <Route
+    path="/website-messages"
+    element={
+      <ProtectedRoute allowedRoles={["admin", "head_office"]}>
+        <AppLayout>
+          <WebsiteMessagesPage />
+        </AppLayout>
+      </ProtectedRoute>
     }
   />
 

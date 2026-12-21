@@ -103,7 +103,6 @@ type Package = {
 
 type ApplicationSummary = {
   active: number;
-  website: number;
   closed: number;
   confirmed: number;
   overdue: number;
@@ -184,7 +183,6 @@ type NewApplicationForm = {
 
 const emptySummary: ApplicationSummary = {
   active: 0,
-  website: 0,
   closed: 0,
   confirmed: 0,
   overdue: 0,
@@ -255,7 +253,6 @@ function ApplicationsPage() {
 
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [summary, setSummary] = useState<ApplicationSummary>(emptySummary);
-  const [showWebsiteMessages, setShowWebsiteMessages] = useState(false);
   const [editingReference, setEditingReference] = useState<ApplicationRecord | null>(null);
   const [packages, setPackages] = useState<Package[]>([]);
   const view = (searchParams.get("view") as ApplicationView) || "active";
@@ -809,11 +806,6 @@ function ApplicationsPage() {
             Review applicants, activate service, and keep application history.
           </p>
         </div>
-        {canDecide && (
-          <button type="button" onClick={() => setShowWebsiteMessages(true)} className="rounded-lg bg-surface-container px-4 py-2.5 text-sm font-medium text-on-surface">
-            Website Messages
-          </button>
-        )}
         <button
           type="button"
           onClick={() => {
@@ -832,9 +824,8 @@ function ApplicationsPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <SummaryCard label="Active Queue" onClick={() => setView("active")} selected={view === "active"} value={summary.active} icon="pending_actions" />
-        <SummaryCard label="Website" onClick={() => setView("website")} selected={view === "website"} value={summary.website} icon="language" />
         {/* The one the office is waiting on. An installation finished
             yesterday afternoon shows up here this morning without anybody
             reading down the table to find it. */}
@@ -888,12 +879,14 @@ function ApplicationsPage() {
                 // could not install - two different things sharing one word on
                 // screen was worse than a slightly longer label.
                 ["unresolved", "Legacy"],
+                ["website", "Website"],
                 ["all", "All"],
               ] as Array<[ApplicationView, string]>
             ).map(([value, label]) => (
               <button
                 key={value}
                 type="button"
+                aria-pressed={view === value}
                 onClick={() => {
                   setView(value);
                 }}
@@ -1245,7 +1238,6 @@ function ApplicationsPage() {
         />
       )}
 
-      {showWebsiteMessages && <WebsiteMessagesModal onClose={() => setShowWebsiteMessages(false)} />}
       {editingReference && (
         <WebsiteReferenceModal
           application={editingReference}
@@ -2354,66 +2346,6 @@ function WebsiteReferenceModal({ application, onClose, onSaved }: {
         {error && <p role="alert" className="text-sm text-error">{error}</p>}
         <ModalActions saving={saving} primaryLabel="Save and verify" onCancel={onClose} />
       </form>
-    </Modal>
-  );
-}
-
-type WebsiteMessage = {
-  message_id: string;
-  first_name: string;
-  last_name: string;
-  email: string;
-  telephone: string | null;
-  message: string;
-  submitted_at: string;
-};
-
-function WebsiteMessagesModal({ onClose }: { onClose: () => void }) {
-  const [messages, setMessages] = useState<WebsiteMessage[]>([]);
-  const [next, setNext] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-
-  const load = useCallback(async (before?: string) => {
-    setLoading(true);
-    setError("");
-    try {
-      const response = await apiFetch(`/api/website-contact-messages${before ? `?before=${encodeURIComponent(before)}` : ""}`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load website messages.");
-      setMessages((current) => before ? [...current, ...data.messages] : data.messages);
-      setNext(data.next);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not load website messages.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
-
-  return (
-    <Modal title="Website messages" onClose={onClose}>
-      <div className="space-y-4">
-        {messages.map((item) => (
-          <article key={item.message_id} className="rounded-lg border border-outline-variant p-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-semibold">{item.first_name} {item.last_name}</h3>
-              <time dateTime={item.submitted_at} className="text-xs text-on-surface-variant">{formatDate(item.submitted_at)}</time>
-            </div>
-            <p className="mt-1 break-words text-sm text-on-surface-variant">{item.email}{item.telephone && ` · ${item.telephone}`}</p>
-            <p className="mt-3 whitespace-pre-wrap break-words text-sm">{item.message}</p>
-          </article>
-        ))}
-        {loading && <p role="status" className="text-sm text-on-surface-variant">Loading messages…</p>}
-        {error && <p role="alert" className="text-sm text-error">{error}</p>}
-        {!loading && !error && !messages.length && <p className="text-sm text-on-surface-variant">No website messages yet.</p>}
-        {!loading && (next || error) && (
-          <button type="button" onClick={() => void load(next ?? undefined)} className="rounded-lg bg-surface-container px-4 py-2 text-sm font-medium">
-            {error ? "Try again" : "Load older messages"}
-          </button>
-        )}
-      </div>
     </Modal>
   );
 }
