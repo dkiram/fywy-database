@@ -93,3 +93,12 @@ CLOUDFLARE_TUNNEL_TOKEN=
 BACKUP_HOUR=2
 DAILY_RETENTION_DAYS=30
 MONTHLY_RETENTION_MONTHS=12
+
+# Public FYWY website. Add the Fygaro signing key ID and secret from the dashboard.
+# USD minimums are the installation amounts accepted by the merchant for each service.
+FYGARO_WEBHOOK_KEY_ID=
+FYGARO_WEBHOOK_SECRET=
+FYGARO_CABLE_FEE_USD=
+FYGARO_INTERNET_FEE_USD=
+FYGARO_COMBO_FEE_USD=
+EMAILVALIDATION_API_KEY=

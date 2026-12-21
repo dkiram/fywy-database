@@ -1,6 +1,7 @@
 /** Configures the Express API, session authentication, core customer routes, and routers. */
 import express from "express";
 import { addCableBox, removeCableBox, CableBoxError, hasCable, CABLE_BOX_MONTHLY_FEE } from "./cableBoxes.js";
+import { websiteIntakeRouter } from "./routes/websiteIntake.js";
 import path from "node:path";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -90,6 +91,7 @@ if (IS_PRODUCTION) {
   app.set("trust proxy", 1);
 }
 
+app.use("/api/website", websiteIntakeRouter);
 app.use(express.json());
 
 /**

@@ -67,6 +67,13 @@ services:
 
       SESSION_SECRET: ${SESSION_SECRET}
 
+      FYGARO_WEBHOOK_KEY_ID: ${FYGARO_WEBHOOK_KEY_ID:-}
+      FYGARO_WEBHOOK_SECRET: ${FYGARO_WEBHOOK_SECRET:-}
+      FYGARO_CABLE_FEE_USD: ${FYGARO_CABLE_FEE_USD:-}
+      FYGARO_INTERNET_FEE_USD: ${FYGARO_INTERNET_FEE_USD:-}
+      FYGARO_COMBO_FEE_USD: ${FYGARO_COMBO_FEE_USD:-}
+      EMAILVALIDATION_API_KEY: ${EMAILVALIDATION_API_KEY:-}
+
       # Gmail API credentials are generated once with
       # `npm run authorize:gmail` and kept only in .env.production on the NAS.
       # Receipt email uses the spc@fywycable.com mailbox and its send-as alias.
@@ -172,6 +179,19 @@ services:
   #   docker-compose -f docker-compose.prod.yml --env-file .env.production \
   #     --profile remote up -d
   #
+  website:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    profiles:
+      - website
+    depends_on:
+      - api
+    volumes:
+      - ./deploy/fywy-website.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${SPCL_DATA_ROOT}/website:/usr/share/nginx/html:ro
+    networks:
+      - spcl
+
   # cloudflared makes an OUTBOUND connection to Cloudflare. Nothing is exposed
   # on the router, no ports are forwarded, and the NAS stays unreachable from
   # the internet. Routing and access rules live in the Cloudflare dashboard.

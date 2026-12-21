@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { Router } from "express";
 import type { NextFunction, Request, Response } from "express";
 import { pool } from "../db.js";
+import { lockWebsiteReference, matchWebsiteReference } from "./websiteIntake.js";
 import { normalizeExactCustomerName } from "../huawei/matchOntCustomers.js";
 import { OltVerificationError, readOntFromOlt } from "../huawei/verifyOnt.js";
 import { insertStatusHistory } from "./accounts.js";
@@ -201,7 +202,7 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
 
     const viewClauses: Record<string, string> = {
       active: `
-        (
+        a.website_submission_id IS NULL AND (
           a.status = 'pending'
           OR a.status = 'match_review'
           OR (
@@ -210,6 +211,7 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
           )
         )
       `,
+      website: "a.website_submission_id IS NOT NULL AND a.status = 'pending'",
       refunds: "EXISTS (SELECT 1 FROM public.application_refunds r WHERE r.application_id = a.application_id AND r.status = 'pending')",
       engineers: `a.status = 'pending' AND ${engineerReturn("a")}`,
       overdue: overdueClause("a"),
@@ -267,6 +269,7 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
           OR a.name ILIKE $2
           OR COALESCE(a.telephone, '') ILIKE $2
           OR COALESCE(a.address, '') ILIKE $2
+          OR COALESCE(a.website_reference, '') ILIKE $2
         );
       `,
       [search, searchPattern]
@@ -282,6 +285,9 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
         a.application_id,
         a.legacy_application_id,
         a.legacy_source,
+        a.website_reference,
+        a.website_reference_verified_at,
+        a.website_notes,
         a.name,
         a.alias,
         a.address,
@@ -381,6 +387,7 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
           OR a.name ILIKE $2
           OR COALESCE(a.telephone, '') ILIKE $2
           OR COALESCE(a.address, '') ILIKE $2
+          OR COALESCE(a.website_reference, '') ILIKE $2
         )
       ORDER BY (install.field_return_kind = 'engineer_completed') DESC NULLS LAST, ${view === "overdue"
         ? "a.application_date ASC, a.application_id ASC"
@@ -399,13 +406,17 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
     const summaryResult = await pool.query(`
       SELECT
         COUNT(*) FILTER (
-          WHERE status = 'pending'
-             OR status = 'match_review'
-             OR (
-               status = 'legacy_unresolved'
-               AND legacy_source IS DISTINCT FROM 'Copy of ApplicationTBL'
-             )
+          WHERE website_submission_id IS NULL AND (
+            status IN ('pending', 'match_review')
+            OR (
+              status = 'legacy_unresolved'
+              AND legacy_source IS DISTINCT FROM 'Copy of ApplicationTBL'
+            )
+          )
         )::INTEGER AS active,
+        COUNT(*) FILTER (
+          WHERE website_submission_id IS NOT NULL AND status = 'pending'
+        )::INTEGER AS website,
         COUNT(*) FILTER (
           WHERE status IN ('cancelled', 'declined')
         )::INTEGER AS closed,
@@ -447,6 +458,81 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
   } catch (error) {
     console.error("Could not load applications:", error);
     res.status(500).json({ error: "Could not load applications." });
+  }
+});
+
+
+applicationsRouter.get("/website-contact-messages", requireAuth, requireApplicationDecisionRole, async (req, res) => {
+  const before = cleanText(req.query.before);
+  if (before && !/^[1-9]\d{0,17}$/.test(before)) {
+    return res.status(400).json({ error: "Invalid message page." });
+  }
+  try {
+    const result = await pool.query(
+      `SELECT message_id, first_name, last_name, email, telephone, message, submitted_at
+       FROM public.website_contact_messages
+       WHERE ($1::BIGINT IS NULL OR message_id < $1)
+       ORDER BY message_id DESC LIMIT 21`,
+      [before || null]
+    );
+    const messages = result.rows.slice(0, 20);
+    res.json({ messages, next: result.rows.length > 20 ? messages.at(-1).message_id : null });
+  } catch (error) {
+    console.error("Could not load website contact messages:", error);
+    res.status(500).json({ error: "Could not load website contact messages." });
+  }
+});
+
+applicationsRouter.patch("/applications/:applicationId/website-reference", requireAuth, requireApplicationDecisionRole, async (req, res) => {
+  const applicationId = parseApplicationId(req, res);
+  if (applicationId === null) return;
+  const reference = cleanText(req.body?.reference).toUpperCase();
+  const original = cleanText(req.body?.original);
+  if (!reference || reference.length > 128 || reference.includes("\0") || !original || original.length > 128 || original.includes("\0")) {
+    return res.status(400).json({ error: "Enter the payment reference number." });
+  }
+  const employee = req.session.employee!;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await lockWebsiteReference(client, reference);
+    const result = await client.query(
+      `SELECT website_reference FROM public.applications
+       WHERE application_id = $1 AND website_submission_id IS NOT NULL AND status = 'pending'
+         AND website_reference_verified_at IS NULL AND website_reference = $2
+       FOR UPDATE`,
+      [applicationId, original]
+    );
+    if (!result.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "This reference changed or was verified. Refresh the queue and try again." });
+    }
+    if (reference !== original) {
+      await client.query(
+        "UPDATE public.applications SET website_reference = $2, updated_at = CURRENT_TIMESTAMP WHERE application_id = $1",
+        [applicationId, reference]
+      );
+      await client.query(
+        `INSERT INTO public.audit_logs (
+           employee_id, actor_name, action, entity_type, entity_id,
+           field_name, old_value, new_value, occurred_at
+         ) VALUES ($1, $2, 'Edited payment reference', 'application', $3, 'website_reference', $4, $5, CURRENT_TIMESTAMP)`,
+        [employee.employeeId, `${employee.firstName} ${employee.lastName}`, String(applicationId), original, reference]
+      );
+    }
+    await matchWebsiteReference(client, reference);
+    const updated = await client.query(
+      "SELECT website_reference, website_reference_verified_at FROM public.applications WHERE application_id = $1",
+      [applicationId]
+    );
+    await client.query("COMMIT");
+    return res.json({ application: updated.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Could not update website payment reference:", error);
+    return res.status(500).json({ error: "Could not update the payment reference." });
+  } finally {
+    client.release();
   }
 });
 
@@ -895,7 +981,8 @@ applicationsRouter.patch(
     let liveOnt: Awaited<ReturnType<typeof readOntFromOlt>> = null;
 
     const prelim = await pool.query(
-      `SELECT legacy_source, status, additional_service_for_customer_id
+      `SELECT legacy_source, status, additional_service_for_customer_id,
+              website_reference, website_reference_verified_at
        FROM public.applications
        WHERE application_id = $1;`,
       [applicationId]
@@ -904,6 +991,9 @@ applicationsRouter.patch(
       return res.status(404).json({ error: "Application not found." });
     }
     const prelimApp = prelim.rows[0];
+    if (prelimApp.website_reference && !prelimApp.website_reference_verified_at) {
+      return res.status(409).json({ error: "Verify the website payment reference first." });
+    }
     if (
       prelimApp.additional_service_for_customer_id != null &&
       requestedAdditionalServiceForCustomerId != null &&
@@ -1025,6 +1115,10 @@ applicationsRouter.patch(
       if (!application) {
         await client.query("ROLLBACK");
         return res.status(404).json({ error: "Application not found." });
+      }
+      if (application.website_reference && !application.website_reference_verified_at) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "Verify the website payment reference first." });
       }
       const pendingRefund = await client.query("SELECT 1 FROM public.application_refunds WHERE application_id = $1 AND status = 'pending'", [applicationId]);
       if (pendingRefund.rows.length) {
@@ -2041,7 +2135,7 @@ applicationsRouter.post(
       await client.query("BEGIN");
 
       const applicationResult = await client.query(
-        `SELECT application_id, name, address, status
+        `SELECT application_id, name, address, status, website_reference, website_reference_verified_at
          FROM public.applications
          WHERE application_id = $1
          FOR UPDATE;`,
@@ -2057,6 +2151,10 @@ applicationsRouter.post(
       // Only something still waiting to be installed can be sent out. A
       // serviced application already has a customer; a declined or cancelled
       // one should not have anybody driving to it.
+      if (application.website_reference && !application.website_reference_verified_at) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "Verify the website payment reference first." });
+      }
       const pendingRefund = await client.query("SELECT 1 FROM public.application_refunds WHERE application_id = $1 AND status = 'pending'", [applicationId]);
       if (pendingRefund.rows.length) {
         await client.query("ROLLBACK");

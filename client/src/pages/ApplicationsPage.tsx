@@ -24,6 +24,9 @@ type ApplicationRecord = {
   application_id: number;
   legacy_application_id: number | null;
   legacy_source: string | null;
+  website_reference: string | null;
+  website_reference_verified_at: string | null;
+  website_notes: string | null;
   name: string;
   alias: string | null;
   address: string | null;
@@ -100,6 +103,7 @@ type Package = {
 
 type ApplicationSummary = {
   active: number;
+  website: number;
   closed: number;
   confirmed: number;
   overdue: number;
@@ -121,6 +125,7 @@ type ApplicationView =
   | "engineers"
   | "overdue"
   | "active"
+  | "website"
   | "review"
   | "serviced"
   | "closed"
@@ -179,6 +184,7 @@ type NewApplicationForm = {
 
 const emptySummary: ApplicationSummary = {
   active: 0,
+  website: 0,
   closed: 0,
   confirmed: 0,
   overdue: 0,
@@ -249,6 +255,8 @@ function ApplicationsPage() {
 
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [summary, setSummary] = useState<ApplicationSummary>(emptySummary);
+  const [showWebsiteMessages, setShowWebsiteMessages] = useState(false);
+  const [editingReference, setEditingReference] = useState<ApplicationRecord | null>(null);
   const [packages, setPackages] = useState<Package[]>([]);
   const view = (searchParams.get("view") as ApplicationView) || "active";
   const search = searchParams.get("search") ?? "";
@@ -801,6 +809,11 @@ function ApplicationsPage() {
             Review applicants, activate service, and keep application history.
           </p>
         </div>
+        {canDecide && (
+          <button type="button" onClick={() => setShowWebsiteMessages(true)} className="rounded-lg bg-surface-container px-4 py-2.5 text-sm font-medium text-on-surface">
+            Website Messages
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -819,8 +832,9 @@ function ApplicationsPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <SummaryCard label="Active Queue" onClick={() => setView("active")} selected={view === "active"} value={summary.active} icon="pending_actions" />
+        <SummaryCard label="Website" onClick={() => setView("website")} selected={view === "website"} value={summary.website} icon="language" />
         {/* The one the office is waiting on. An installation finished
             yesterday afternoon shows up here this morning without anybody
             reading down the table to find it. */}
@@ -900,7 +914,7 @@ function ApplicationsPage() {
               onChange={(event) => {
                 setSearch(event.target.value);
               }}
-              placeholder="Search name, ID, phone, or address..."
+              placeholder="Search name, ID, phone, address, or reference..."
               className="w-full rounded-lg bg-surface-container-low py-2.5 pl-10 pr-4 text-sm"
             />
           </div>
@@ -947,6 +961,7 @@ function ApplicationsPage() {
                     </td>
                     <td className="px-6 py-4">
                       <StatusBadge status={application.status} />
+                      <WebsiteReferenceBadge application={application} />
                       {/* The installation, on the row. This is the whole point
                           of the change: whether a job came back done, failed
                           or is still out has to be readable down a column,
@@ -964,7 +979,7 @@ function ApplicationsPage() {
                             {application.status === "match_review" && (
                               <IconButton icon="how_to_reg" label={application.suggested_customer_id ? `Same person as customer #${application.suggested_customer_id}` : "Same person as an existing customer"} tone="neutral" onClick={(event) => { event.stopPropagation(); openConfirmMatch(application); }} />
                             )}
-                            <IconButton icon="check" label="Activate customer" tone="positive" onClick={(event) => { event.stopPropagation(); openServiceDecision(application); }} />
+                            {websiteReferenceReady(application) && (<IconButton icon="check" label="Activate customer" tone="positive" onClick={(event) => { event.stopPropagation(); openServiceDecision(application); }} />)}
                             <IconButton icon="close" label="Close application" onClick={(event) => { event.stopPropagation(); openCloseDecision(application); }} />
                           </>
                         )}
@@ -1230,7 +1245,22 @@ function ApplicationsPage() {
         />
       )}
 
-      {activeApplication && !decision && !editing && (
+      {showWebsiteMessages && <WebsiteMessagesModal onClose={() => setShowWebsiteMessages(false)} />}
+      {editingReference && (
+        <WebsiteReferenceModal
+          application={editingReference}
+          onClose={() => setEditingReference(null)}
+          onSaved={(update) => {
+            setSelected({ ...editingReference, ...update });
+            setApplications((current) => current.map((item) =>
+              item.application_id === editingReference.application_id ? { ...item, ...update } : item
+            ));
+            setEditingReference(null);
+            void loadApplications();
+          }}
+        />
+      )}
+      {activeApplication && !decision && !editing && !editingReference && (
         <ApplicationDrawer
           application={activeApplication}
           onClose={() => setSelected(null)}
@@ -1244,7 +1274,7 @@ function ApplicationsPage() {
                     sits above the two decisions rather than beside them: the
                     technician installs, reports back, and only then does the
                     office activate from what they found. */}
-                {activeApplication.status === "pending" && (
+                {activeApplication.status === "pending" && websiteReferenceReady(activeApplication) && (
                   <InstallationDispatchRow
                     application={activeApplication}
                     onDispatch={() => setDispatching({ application: activeApplication, mode: "send" })}
@@ -1253,7 +1283,7 @@ function ApplicationsPage() {
                   />
                 )}
                 <div className="flex flex-col gap-3 sm:flex-row">
-                  <button type="button" onClick={() => openServiceDecision(activeApplication)} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-tertiary px-4 py-3 text-sm font-medium text-white transition hover:bg-tertiary/90"><span className="material-symbols-outlined">check</span>Activate Customer</button>
+                  {websiteReferenceReady(activeApplication) && (<button type="button" onClick={() => openServiceDecision(activeApplication)} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-tertiary px-4 py-3 text-sm font-medium text-white transition hover:bg-tertiary/90"><span className="material-symbols-outlined">check</span>Activate Customer</button>)}
                   <div ref={setRefundActionHost} className="flex flex-1 empty:hidden" />
                   {(!activeApplication.installation_payment_id || activeApplication.installation_voided) && (<button type="button" onClick={() => openCloseDecision(activeApplication)} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-error/10 px-4 py-3 text-sm font-medium text-error transition hover:bg-error/15"><span className="material-symbols-outlined">close</span>Not Serviced</button>)}
                 </div>
@@ -1274,6 +1304,20 @@ function ApplicationsPage() {
             <button type="button" onClick={() => setEditing(activeApplication)} className="flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-3 text-sm font-medium text-white transition hover:bg-primary/90">
               <span className="material-symbols-outlined">edit</span>Edit Application
             </button>
+            {activeApplication.website_reference && (
+              <DrawerSection title="Website submission" icon="language">
+                <div className="space-y-3">
+                  <Detail label="Fygaro payment reference" value={activeApplication.website_reference} />
+                  <WebsiteReferenceBadge application={activeApplication} />
+                  {canDecide && activeApplication.status === "pending" && !websiteReferenceReady(activeApplication) && (
+                    <button type="button" onClick={() => setEditingReference(activeApplication)} className="block text-sm font-medium text-primary underline">
+                      Edit payment reference
+                    </button>
+                  )}
+                  {activeApplication.website_notes && <p className="whitespace-pre-wrap break-words text-sm">{activeApplication.website_notes}</p>}
+                </div>
+              </DrawerSection>
+            )}
             <DrawerSection title="Applicant information" icon="person">
               <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
                 <Detail label="Full name" value={activeApplication.name} />
@@ -2252,6 +2296,124 @@ function EditApplicationModal({ application, packages, onClose, onSaved }: {
         {error && <p role="alert" className="rounded-lg bg-error/10 p-3 text-sm text-error">{error}</p>}
         <ModalActions saving={saving} primaryLabel="Save Changes" onCancel={onClose} />
       </form>
+    </Modal>
+  );
+}
+
+type WebsiteReferenceFields = Pick<ApplicationRecord, "website_reference" | "website_reference_verified_at">;
+
+function websiteReferenceReady(application: WebsiteReferenceFields) {
+  return !application.website_reference || Boolean(application.website_reference_verified_at);
+}
+
+function WebsiteReferenceBadge({ application }: { application: WebsiteReferenceFields }) {
+  if (!application.website_reference) return null;
+  const verified = websiteReferenceReady(application);
+  return (
+    <span className={`mt-1 block w-fit rounded-full px-2 py-0.5 text-xs font-medium ${verified ? "bg-tertiary/10 text-tertiary" : "bg-warning-container text-warning"}`}>
+      {verified ? "Ref number verified" : "Invalid ref number"}
+    </span>
+  );
+}
+
+function WebsiteReferenceModal({ application, onClose, onSaved }: {
+  application: ApplicationRecord;
+  onClose: () => void;
+  onSaved: (update: WebsiteReferenceFields) => void;
+}) {
+  const [reference, setReference] = useState(application.website_reference ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const response = await apiFetch(`/api/applications/${application.application_id}/website-reference`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reference, original: application.website_reference }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not save the payment reference.");
+      onSaved(data.application);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not save the payment reference.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title="Edit payment reference" onClose={() => !saving && onClose()}>
+      <form onSubmit={save} className="space-y-4">
+        <Field label="Fygaro payment reference" required>
+          <input autoFocus required maxLength={128} value={reference} onChange={(event) => setReference(event.target.value)} className={inputClass} />
+        </Field>
+        {error && <p role="alert" className="text-sm text-error">{error}</p>}
+        <ModalActions saving={saving} primaryLabel="Save and verify" onCancel={onClose} />
+      </form>
+    </Modal>
+  );
+}
+
+type WebsiteMessage = {
+  message_id: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  telephone: string | null;
+  message: string;
+  submitted_at: string;
+};
+
+function WebsiteMessagesModal({ onClose }: { onClose: () => void }) {
+  const [messages, setMessages] = useState<WebsiteMessage[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async (before?: string) => {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await apiFetch(`/api/website-contact-messages${before ? `?before=${encodeURIComponent(before)}` : ""}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not load website messages.");
+      setMessages((current) => before ? [...current, ...data.messages] : data.messages);
+      setNext(data.next);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not load website messages.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  return (
+    <Modal title="Website messages" onClose={onClose}>
+      <div className="space-y-4">
+        {messages.map((item) => (
+          <article key={item.message_id} className="rounded-lg border border-outline-variant p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="font-semibold">{item.first_name} {item.last_name}</h3>
+              <time dateTime={item.submitted_at} className="text-xs text-on-surface-variant">{formatDate(item.submitted_at)}</time>
+            </div>
+            <p className="mt-1 break-words text-sm text-on-surface-variant">{item.email}{item.telephone && ` · ${item.telephone}`}</p>
+            <p className="mt-3 whitespace-pre-wrap break-words text-sm">{item.message}</p>
+          </article>
+        ))}
+        {loading && <p role="status" className="text-sm text-on-surface-variant">Loading messages…</p>}
+        {error && <p role="alert" className="text-sm text-error">{error}</p>}
+        {!loading && !error && !messages.length && <p className="text-sm text-on-surface-variant">No website messages yet.</p>}
+        {!loading && (next || error) && (
+          <button type="button" onClick={() => void load(next ?? undefined)} className="rounded-lg bg-surface-container px-4 py-2 text-sm font-medium">
+            {error ? "Try again" : "Load older messages"}
+          </button>
+        )}
+      </div>
     </Modal>
   );
 }
