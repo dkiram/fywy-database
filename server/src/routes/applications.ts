@@ -462,24 +462,67 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
 });
 
 
+const messageStatuses = ["new", "replied", "follow_up", "done"];
+
 applicationsRouter.get("/website-contact-messages", requireAuth, requireApplicationDecisionRole, async (req, res) => {
   const before = cleanText(req.query.before);
+  const status = cleanText(req.query.status);
   if (before && !/^[1-9]\d{0,17}$/.test(before)) {
     return res.status(400).json({ error: "Invalid message page." });
   }
+  if (status && !messageStatuses.includes(status)) {
+    return res.status(400).json({ error: "Choose a valid message status." });
+  }
+
   try {
     const result = await pool.query(
-      `SELECT message_id, first_name, last_name, email, telephone, message, submitted_at
+      `SELECT message_id, first_name, last_name, email, telephone, message, submitted_at, status, source
        FROM public.website_contact_messages
-       WHERE ($1::BIGINT IS NULL OR message_id < $1)
-       ORDER BY message_id DESC LIMIT 21`,
-      [before || null]
+       WHERE ($1::BIGINT IS NULL OR (submitted_at, message_id) < (
+         SELECT submitted_at, message_id FROM public.website_contact_messages WHERE message_id = $1
+       ))
+       AND ($2::TEXT IS NULL OR status = $2)
+       ORDER BY submitted_at DESC, message_id DESC LIMIT 21`,
+      [before || null, status || null]
     );
     const messages = result.rows.slice(0, 20);
     res.json({ messages, next: result.rows.length > 20 ? messages.at(-1).message_id : null });
   } catch (error) {
-    console.error("Could not load website contact messages:", error);
-    res.status(500).json({ error: "Could not load website contact messages." });
+    console.error("Could not load messages:", error);
+    res.status(500).json({ error: "Could not load messages." });
+  }
+});
+
+applicationsRouter.patch("/website-contact-messages/:messageId/status", requireAuth, requireApplicationDecisionRole, async (req, res) => {
+  const { messageId } = req.params;
+  const { status, previousStatus } = req.body ?? {};
+  if (typeof messageId !== "string" || !/^[1-9]\d{0,17}$/.test(messageId) ||
+      !messageStatuses.includes(status) || !messageStatuses.includes(previousStatus)) {
+    return res.status(400).json({ error: "Choose a valid message and status." });
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE public.website_contact_messages SET status = $2
+       WHERE message_id = $1 AND status = $3
+       RETURNING message_id, status`,
+      [messageId, status, previousStatus]
+    );
+    if (result.rowCount) return res.json(result.rows[0]);
+
+    const current = await pool.query(
+      "SELECT message_id, status FROM public.website_contact_messages WHERE message_id = $1",
+      [messageId]
+    );
+    if (!current.rowCount) return res.status(404).json({ error: "Message not found." });
+    if (current.rows[0].status === status) return res.json(current.rows[0]);
+    return res.status(409).json({
+      error: "Someone else changed this message. Review its current status and try again.",
+      status: current.rows[0].status,
+    });
+  } catch (error) {
+    console.error("Could not update message status:", error);
+    return res.status(500).json({ error: "Could not update message status." });
   }
 });
 

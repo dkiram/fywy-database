@@ -130,9 +130,9 @@ function Sidebar({ open, onClose }: SidebarProps) {
 
           {(isAdmin || employee?.role === "head_office") && (
             <NavItem
-              to="/website-messages"
+              to="/messages"
               icon="mail"
-              label="Website Messages"
+              label="Messages"
             />
           )}
 

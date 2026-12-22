@@ -1,5 +1,5 @@
 /** Declares every client-side route and wraps protected screens in the shared app shell. */
-import { Route, Routes } from "react-router";
+import { Navigate, Route, Routes } from "react-router";
 import AppLayout from "./components/AppLayout";
 import LoginPage from "./pages/LoginPage";
 import CustomerSearchPage from "./pages/CustomerSearchPage";
@@ -7,7 +7,7 @@ import CustomerProfilePage from "./pages/CustomerProfilePage";
 import EditCustomerProfilePage from "./pages/EditCustomerProfilePage";
 import DashboardPage from "./pages/DashboardPage";
 import ApplicationsPage from "./pages/ApplicationsPage";
-import WebsiteMessagesPage from "./pages/WebsiteMessagesPage";
+import MessagesPage from "./pages/MessagesPage";
 import ServiceRequestsPage from "./pages/ServiceRequestsPage";
 import PoleBoxesPage from "./pages/PoleBoxesPage";
 import ReportsPage from "./pages/ReportsPage";
@@ -103,15 +103,17 @@ function App() {
   />
 
   <Route
-    path="/website-messages"
+    path="/messages"
     element={
       <ProtectedRoute allowedRoles={["admin", "head_office"]}>
         <AppLayout>
-          <WebsiteMessagesPage />
+          <MessagesPage />
         </AppLayout>
       </ProtectedRoute>
     }
   />
+
+  <Route path="/website-messages" element={<Navigate to="/messages" replace />} />
 
   {/* MVP 3 account operations is protected and uses the normal app shell. */}
   <Route
