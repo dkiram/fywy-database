@@ -462,7 +462,7 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
 });
 
 
-const messageStatuses = ["new", "replied", "follow_up", "done"];
+const messageStatuses = ["new", "replied", "follow_up", "done", "spam"];
 
 applicationsRouter.get("/website-contact-messages", requireAuth, requireApplicationDecisionRole, async (req, res) => {
   const before = cleanText(req.query.before);

@@ -7,6 +7,7 @@ const statusLabels = {
   replied: "Replied",
   follow_up: "Follow up",
   done: "Done",
+  spam: "Spam",
 };
 
 const statusStyles = {
@@ -14,6 +15,7 @@ const statusStyles = {
   replied: "bg-secondary-container text-secondary",
   follow_up: "bg-warning-container text-warning",
   done: "bg-tertiary/10 text-tertiary",
+  spam: "bg-error/10 text-error",
 };
 
 type MessageStatus = keyof typeof statusLabels;
