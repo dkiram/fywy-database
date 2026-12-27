@@ -1,4 +1,4 @@
-/** Minimal Gmail API sender shared by receipts and automated notifications. */
+/** Minimal Gmail API sender shared by receipts, notifications, and staff replies. */
 import { google } from "googleapis";
 
 type GmailConfig = {
@@ -14,7 +14,7 @@ type AutomatedEmail = {
   subject: string;
   messageIdKey: string;
   plainText: string;
-  html: string;
+  html?: string;
   inlineImages?: Array<{
     contentId: string;
     filename: string;
@@ -23,7 +23,7 @@ type AutomatedEmail = {
   }>;
 };
 
-export type GmailSender = "receipts" | "reminders";
+export type GmailSender = "receipts" | "reminders" | "support";
 
 function requireGmailConfig(sender: GmailSender): GmailConfig {
   const reminderSender = sender === "reminders";
@@ -48,6 +48,12 @@ function requireGmailConfig(sender: GmailSender): GmailConfig {
         senderAddress: process.env.GMAIL_SENDER_ADDRESS?.trim() ?? "receipts@fywycable.com",
         senderName: process.env.GMAIL_SENDER_NAME?.trim() ?? "SPCL/FYWY Cable - Do Not Reply",
       };
+
+  if (sender === "support") {
+    // The receipt alias already uses this licensed mailbox's OAuth credentials.
+    config.senderAddress = "spc@fywycable.com";
+    config.senderName = "FYWY Cable";
+  }
 
   if (!config.clientId || !config.clientSecret || !config.refreshToken) {
     throw new Error("Email delivery is not configured on this server.");
@@ -78,10 +84,10 @@ export async function sendAutomatedEmail(
   const auth = new google.auth.OAuth2(config.clientId, config.clientSecret);
   auth.setCredentials({ refresh_token: config.refreshToken });
   const gmail = google.gmail({ version: "v1", auth });
-  const raw = buildMimeMessage(config, email);
+  const raw = buildMimeMessage(config, email, sender !== "support");
   const result = await gmail.users.messages.send(
     { userId: "me", requestBody: { raw } },
-    { timeout: 20_000 },
+    { timeout: 20_000, ...(sender === "support" ? { retry: false } : {}) },
   );
 
   if (!result.data.id) {
@@ -91,7 +97,7 @@ export async function sendAutomatedEmail(
   return { providerMessageId: result.data.id };
 }
 
-function buildMimeMessage(config: GmailConfig, email: AutomatedEmail) {
+function buildMimeMessage(config: GmailConfig, email: AutomatedEmail, automated: boolean) {
   const safeMessageId = email.messageIdKey.replace(/[^a-zA-Z0-9._-]/g, "-");
   const alternativeBoundary = `spcl_alt_${safeMessageId}_${Date.now()}`;
   const relatedBoundary = `spcl_related_${safeMessageId}_${Date.now()}`;
@@ -101,9 +107,18 @@ function buildMimeMessage(config: GmailConfig, email: AutomatedEmail) {
     `Subject: ${email.subject}`,
     `Message-ID: <${safeMessageId}@fywycable.com>`,
     "MIME-Version: 1.0",
-    "Auto-Submitted: auto-generated",
-    "X-Auto-Response-Suppress: All",
   ];
+  if (automated) headers.push("Auto-Submitted: auto-generated", "X-Auto-Response-Suppress: All");
+  if (email.html === undefined) {
+    return Buffer.from([
+      ...headers,
+      'Content-Type: text/plain; charset="UTF-8"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      encodeBase64Body(email.plainText),
+    ].join("\r\n"), "utf8").toString("base64url");
+  }
+
   const alternative = [
     `--${alternativeBoundary}`,
     'Content-Type: text/plain; charset="UTF-8"',

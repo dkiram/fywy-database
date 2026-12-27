@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { Router } from "express";
 import type { NextFunction, Request, Response } from "express";
 import { pool } from "../db.js";
+import { replyToWebsiteMessage } from "./websiteMessageReplies.js";
 import { lockWebsiteReference, matchWebsiteReference } from "./websiteIntake.js";
 import { normalizeExactCustomerName } from "../huawei/matchOntCustomers.js";
 import { OltVerificationError, readOntFromOlt } from "../huawei/verifyOnt.js";
@@ -492,6 +493,13 @@ applicationsRouter.get("/website-contact-messages", requireAuth, requireApplicat
     res.status(500).json({ error: "Could not load messages." });
   }
 });
+
+applicationsRouter.post(
+  "/website-contact-messages/:messageId/replies",
+  requireAuth,
+  requireApplicationDecisionRole,
+  replyToWebsiteMessage,
+);
 
 applicationsRouter.patch("/website-contact-messages/:messageId/status", requireAuth, requireApplicationDecisionRole, async (req, res) => {
   const { messageId } = req.params;

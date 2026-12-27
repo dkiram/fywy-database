@@ -57,6 +57,11 @@ function MessageDialog({ message, onClose, onStatusChange }: {
   const [status, setStatus] = useState(message.status);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [reply, setReply] = useState("");
+  const [sending, setSending] = useState(false);
+  const [replyFeedback, setReplyFeedback] = useState<{ sent: boolean; text: string } | null>(null);
+  const replyRequest = useRef<string | null>(null);
+  const busy = saving || sending;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -85,16 +90,46 @@ function MessageDialog({ message, onClose, onStatusChange }: {
     }
   }
 
+  async function sendReply(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !reply.trim()) return;
+    const requestId = replyRequest.current ?? Array.from(
+      crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    replyRequest.current = requestId;
+    setSending(true);
+    setReplyFeedback(null);
+    try {
+      const response = await apiFetch(`/api/website-contact-messages/${message.message_id}/replies`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId, text: reply }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not send the reply.");
+      onStatusChange(data.status);
+      setStatus(data.status);
+      setReply("");
+      replyRequest.current = null;
+      setReplyFeedback({ sent: true, text: "Email sent." });
+    } catch (failure) {
+      setReplyFeedback({ sent: false, text: failure instanceof Error ? failure.message : "Could not send the reply." });
+    } finally {
+      setSending(false);
+    }
+  }
+
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby="message-title"
       onCancel={event => {
         event.preventDefault();
-        if (!saving) onClose();
+        if (!busy) onClose();
       }}
       onClick={event => {
-        if (event.target === event.currentTarget && !saving) onClose();
+        if (event.target === event.currentTarget && !busy) onClose();
       }}
       className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-3xl overflow-y-auto rounded-2xl bg-surface-container-lowest p-0 text-on-surface shadow-2xl backdrop:bg-black/50"
     >
@@ -107,7 +142,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
               {message.source === "airtable" && " · Imported from Airtable"}
             </p>
           </div>
-          <button type="button" onClick={onClose} disabled={saving} aria-label="Close message" className="shrink-0 rounded-full p-2 text-on-surface-variant hover:bg-surface-container disabled:opacity-50">
+          <button type="button" onClick={onClose} disabled={busy} aria-label="Close message" className="shrink-0 rounded-full p-2 text-on-surface-variant hover:bg-surface-container disabled:opacity-50">
             <span aria-hidden="true" className="material-symbols-outlined">close</span>
           </button>
         </header>
@@ -136,6 +171,39 @@ function MessageDialog({ message, onClose, onStatusChange }: {
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{message.message}</p>
           </div>
 
+          <form onSubmit={sendReply} className="space-y-3 border-t border-surface-container pt-4">
+            {message.email ? (
+              <label htmlFor="message-reply" className="block text-sm font-semibold">Reply by email</label>
+            ) : <h3 className="text-sm font-semibold">Reply by email</h3>}
+            {message.email ? (
+              <>
+                <p className="break-words text-sm text-on-surface-variant">To {message.email}</p>
+                <textarea
+                  id="message-reply"
+                  value={reply}
+                  onChange={event => {
+                    setReply(event.target.value);
+                    replyRequest.current = null;
+                    setReplyFeedback(null);
+                  }}
+                  required
+                  maxLength={10000}
+                  rows={4}
+                  disabled={busy}
+                  className="w-full resize-y rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm"
+                />
+                <button type="submit" disabled={busy || !reply.trim()} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50">
+                  {sending ? "Sending…" : "Send email"}
+                </button>
+              </>
+            ) : <p className="text-sm text-on-surface-variant">No email address was provided.</p>}
+            {replyFeedback && (
+              <p role={replyFeedback.sent ? "status" : "alert"} className={`text-sm ${replyFeedback.sent ? "text-tertiary" : "text-error"}`}>
+                {replyFeedback.text}
+              </p>
+            )}
+          </form>
+
           {error && <p role="alert" className="text-sm text-error">{error}</p>}
           <form onSubmit={saveStatus} className="flex flex-wrap items-end gap-3 border-t border-surface-container pt-4">
             <label className="text-sm font-medium">
@@ -143,13 +211,13 @@ function MessageDialog({ message, onClose, onStatusChange }: {
               <select
                 value={status}
                 onChange={event => setStatus(event.target.value as MessageStatus)}
-                disabled={saving}
+                disabled={busy}
                 className="mt-1 block min-w-36 rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm"
               >
                 {messageStatuses.map(value => <option key={value} value={value}>{statusLabels[value]}</option>)}
               </select>
             </label>
-            <button type="submit" disabled={saving || status === message.status} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50">
+            <button type="submit" disabled={busy || status === message.status} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50">
               {saving ? "Saving…" : "Save status"}
             </button>
           </form>
