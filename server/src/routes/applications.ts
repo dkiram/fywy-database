@@ -390,7 +390,9 @@ applicationsRouter.get("/applications", requireAuth, async (req, res) => {
           OR COALESCE(a.address, '') ILIKE $2
           OR COALESCE(a.website_reference, '') ILIKE $2
         )
-      ORDER BY (install.field_return_kind = 'engineer_completed') DESC NULLS LAST, ${view === "overdue"
+      ORDER BY
+        ${view === "website" ? "(a.website_reference_verified_at IS NOT NULL) DESC," : ""}
+        (install.field_return_kind = 'engineer_completed') DESC NULLS LAST, ${view === "overdue"
         ? "a.application_date ASC, a.application_id ASC"
         : `CASE
             WHEN a.status = 'pending' THEN 0

@@ -57,3 +57,16 @@ it does not repair existing accounts or change charge timing.
 Validation: server/test/activationBilling.test.ts covers new and additional
 service accounts, explicit/default dates and custom fees, transaction rollback
 when the rate insert fails, and linking an existing customer without rate edits.
+
+## Repair policy confirmed December 18, 2026
+
+The first production batch repaired 896 accounts. Its 208 protective repair
+holds were subsequently released at the user's explicit request. Outstanding
+balances were preserved. Do not create new repair holds: repaired accounts must
+follow the normal reminder and disconnection rules, retaining any unrelated
+pre-existing holds. Audit rows preserve both the repair and hold releases.
+
+Only reminders still on the exact day-five window may be added to an existing
+daily run after repair. Do not send a five-days-remaining message for an expired
+grace period. Daily disconnection runs retain their scheduling, mapping checks,
+caps, and calendar restrictions; a repair must not bypass those controls.
