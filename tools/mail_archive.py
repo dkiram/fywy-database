@@ -17,10 +17,6 @@ from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-import psycopg
-from psycopg.rows import dict_row
-
-
 SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS mail_assistant;
 CREATE TABLE IF NOT EXISTS mail_assistant.messages (
@@ -376,15 +372,22 @@ def mask_identifiers(value):
     return value
 
 
+class OllamaIncompleteReply(RuntimeError):
+    """Ollama reached its output limit before returning a complete result."""
+
+
 def call_ollama(model, incoming, sources, *, task_prompt="", repair_placeholder=False,
-                timeout=180):
+                timeout=180, system_instructions=SYSTEM_PROMPT,
+                response_format=RESPONSE_FORMAT, extra_data=None,
+                continuation=(),
+                base_url="http://127.0.0.1:11434"):
     email_data = {
         "subject": incoming["subject"][:500],
         "text": incoming["body"][:12000],
         "auto_submitted": incoming["auto_submitted"],
         "mailing_list": incoming["mailing_list"],
     }
-    system_prompt = SYSTEM_PROMPT + task_prompt
+    system_prompt = system_instructions + task_prompt
     if repair_placeholder:
         system_prompt += (
             "\nThe previous draft contained a template placeholder. Write a ready-to-send "
@@ -396,24 +399,28 @@ def call_ollama(model, incoming, sources, *, task_prompt="", repair_placeholder=
         "model": model,
         "stream": False,
         "think": False,
-        "format": RESPONSE_FORMAT,
+        "format": response_format,
         "options": {"temperature": 0, "num_ctx": 12288, "num_predict": 900},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(
-                mask_identifiers({"incoming_email": email_data, "reference_material": sources}),
+                mask_identifiers({
+                    "incoming_email": email_data, "reference_material": sources,
+                    **(extra_data or {}),
+                }),
                 ensure_ascii=False,
             )},
+            *continuation,
         ],
     }
-    response = ollama_response(payload, timeout=timeout)
+    response = ollama_response(payload, timeout=timeout, base_url=base_url)
     if response.get("done_reason") == "length":
-        raise RuntimeError("Ollama stopped before completing the reply.")
+        raise OllamaIncompleteReply("Ollama stopped before completing the reply.")
     return json.loads(response["message"]["content"])
 
 
-def ollama_response(payload, *, timeout):
-    request = Request("http://127.0.0.1:11434/api/chat",
+def ollama_response(payload, *, timeout, base_url="http://127.0.0.1:11434"):
+    request = Request(base_url.rstrip("/") + "/api/chat",
                       data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json"})
     try:
@@ -598,6 +605,9 @@ def main():
         parser.error("Set DATABASE_URL to your PostgreSQL connection string.")
     if args.command == "replay" and args.limit < 1:
         parser.error("--limit must be positive.")
+    import psycopg
+    from psycopg.rows import dict_row
+
     try:
         if args.command == "import":
             with psycopg.connect(database_url) as connection:

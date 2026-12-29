@@ -1,0 +1,162 @@
+import { useEffect, useState } from "react";
+import { apiFetch } from "../lib/api";
+
+type Question = { id: string; type: "yes_no" | "text"; question: string };
+type AiState =
+  | { status: "question"; question: Question }
+  | { status: "draft"; draft: string }
+  | { status: "review"; reason: string }
+  | { status: "idle" | "disabled" | "working" | "failed" };
+
+const primaryButton = "rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50";
+const outlinedButton = "rounded-lg border border-outline-variant px-4 py-2 text-sm font-medium hover:bg-surface-container disabled:opacity-50";
+
+function StaffQuestionCard({ question, pending, onAnswer }: {
+  question: Question;
+  pending: boolean;
+  onAnswer: (answer: boolean | string) => void;
+}) {
+  const [text, setText] = useState("");
+  const labelId = `ai-question-${question.id}`;
+
+  if (question.type === "yes_no") {
+    return (
+      <div role="group" aria-labelledby={labelId} className="space-y-3">
+        <p id={labelId} className="whitespace-pre-wrap break-words text-sm">{question.question}</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={pending} onClick={() => onAnswer(true)} className={outlinedButton}>Yes</button>
+          <button type="button" disabled={pending} onClick={() => onAnswer(false)} className={outlinedButton}>No</button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={event => {
+        event.preventDefault();
+        if (text.trim()) onAnswer(text.trim());
+      }}
+    >
+      <label htmlFor={labelId} className="block whitespace-pre-wrap break-words text-sm">{question.question}</label>
+      <textarea
+        id={labelId}
+        rows={3}
+        maxLength={2000}
+        required
+        disabled={pending}
+        value={text}
+        onChange={event => setText(event.target.value)}
+        className="w-full resize-y rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm"
+      />
+      <button type="submit" disabled={pending || !text.trim()} className={primaryButton}>Submit answer</button>
+    </form>
+  );
+}
+
+export default function MessageAiCard({ messageId, canUseDraft, onUseDraft }: {
+  messageId: string;
+  canUseDraft: boolean;
+  onUseDraft?: (draft: string) => void;
+}) {
+  const url = `/api/website-contact-messages/${messageId}/ai`;
+  const [state, setState] = useState<AiState>({ status: "idle" });
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (state.status !== "idle" && state.status !== "working") return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+
+    async function load(start: boolean) {
+      try {
+        const response = await apiFetch(url, start ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+          signal: controller.signal,
+        } : { signal: controller.signal, cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not load the AI assistant.");
+        if (controller.signal.aborted) return;
+        setState(data);
+        if (!start && data.status === "working") timer = setTimeout(() => void load(false), 1500);
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          setError(failure instanceof Error ? failure.message : "Could not load the AI assistant.");
+        }
+      }
+    }
+
+    if (state.status === "idle") void load(true);
+    else timer = setTimeout(() => void load(false), 1000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [url, state.status, attempt]);
+
+  async function submit(body: object) {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    try {
+      const response = await apiFetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        if (response.status === 409) setState(data.state ?? { status: "idle" });
+        throw new Error(data.error || "Could not continue with the AI assistant.");
+      }
+      setState(data);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not continue with the AI assistant.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (state.status === "disabled" || (state.status === "idle" && !error)) return null;
+  const question = state.status === "question" ? state.question : null;
+
+  return (
+    <section aria-labelledby="message-ai-title" className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-4">
+      <h3 id="message-ai-title" className="text-sm font-semibold">
+        {question ? "Question from the AI" : "Reply assistant"}
+      </h3>
+      {question && (
+        <StaffQuestionCard
+          key={question.id}
+          question={question}
+          pending={pending}
+          onAnswer={answer => void submit({ questionId: question.id, answer })}
+        />
+      )}
+      {pending && <p role="status" className="text-sm text-on-surface-variant">{question ? "Submitting answer…" : "Retrying…"}</p>}
+      {state.status === "working" && !error && <p role="status" className="text-sm text-on-surface-variant">Preparing a reply…</p>}
+      {state.status === "review" && <p className="break-words text-sm text-on-surface-variant">{state.reason}</p>}
+      {state.status === "draft" && (
+        <>
+          <p className="whitespace-pre-wrap break-words text-sm">{state.draft}</p>
+          {onUseDraft && <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft(state.draft)} className={primaryButton}>Use draft</button>}
+        </>
+      )}
+      {error && <p role="alert" className="text-sm text-error">{error}</p>}
+      {state.status === "failed" && (
+        <>
+          <p role="status" className="text-sm text-on-surface-variant">The AI couldn’t finish this step.</p>
+          <button type="button" disabled={pending} onClick={() => void submit({ retry: true })} className={outlinedButton}>Retry</button>
+        </>
+      )}
+      {error && (state.status === "idle" || state.status === "working") && (
+        <button type="button" onClick={() => { setError(""); setAttempt(value => value + 1); }} className={outlinedButton}>Try again</button>
+      )}
+    </section>
+  );
+}

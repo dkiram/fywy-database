@@ -73,6 +73,8 @@ services:
       FYGARO_INTERNET_FEE_USD: ${FYGARO_INTERNET_FEE_USD:-}
       FYGARO_COMBO_FEE_USD: ${FYGARO_COMBO_FEE_USD:-}
       EMAILVALIDATION_API_KEY: ${EMAILVALIDATION_API_KEY:-}
+      WEBSITE_MESSAGE_AI_OLLAMA_URL: ${WEBSITE_MESSAGE_AI_OLLAMA_URL:-}
+      WEBSITE_MESSAGE_AI_MODEL: ${WEBSITE_MESSAGE_AI_MODEL:-qwen3:8b}
 
       # Gmail API credentials are generated once with
       # `npm run authorize:gmail` and kept only in .env.production on the NAS.

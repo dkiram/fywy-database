@@ -1,6 +1,7 @@
 /** Shows contact submissions and lets Head Office track their replies. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../lib/api";
+import MessageAiCard from "./MessageAiCard";
 
 const statusLabels = {
   new: "New",
@@ -170,6 +171,19 @@ function MessageDialog({ message, onClose, onStatusChange }: {
             <h3 className="mb-2 text-sm font-semibold">Message</h3>
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{message.message}</p>
           </div>
+
+          {(message.status === "new" || message.status === "follow_up") && (
+            <MessageAiCard
+              messageId={message.message_id}
+              canUseDraft={!busy && !reply.trim()}
+              onUseDraft={message.email ? draft => {
+                setReply(draft);
+                replyRequest.current = null;
+                setReplyFeedback(null);
+                dialogRef.current?.querySelector<HTMLTextAreaElement>("#message-reply")?.focus();
+              } : undefined}
+            />
+          )}
 
           <form onSubmit={sendReply} className="space-y-3 border-t border-surface-container pt-4">
             {message.email ? (

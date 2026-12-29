@@ -13,3 +13,9 @@ Both Fygaro payment links send successful payments to `POST https://intake.fywyc
 - Payments made before the new hook was configured need a trusted record from Fygaro, such as a signed delivery or an audited merchant-dashboard reconciliation before their references can be verified. Historical contact submissions can be imported with `database/scripts/import_airtable_messages.py`. The importer reads the six-column Airtable TSV, interprets dates in Jamaica time, and skips exact duplicates. Staff can filter the inbox by New, Replied, Follow up, Done, or Spam.
 
 [Fygaro payment-button hook documentation](https://help.fygaro.com/en-us/article/payment-button-hook-1wkui1k/) · [Netlify proxy documentation](https://docs.netlify.com/manage/routing/redirects/rewrites-proxies/)
+
+## AI reply assistant
+
+Apply migration `092_add_website_message_ai.sql` and set `WEBSITE_MESSAGE_AI_OLLAMA_URL` to the private Ollama address reachable by the API. Set `WEBSITE_MESSAGE_AI_MODEL` if the Ollama host uses a model other than `qwen3:8b`. Rebuild and restart the API. The assistant is available when the Ollama URL is configured.
+
+When staff open a New or Follow up message, the assistant prepares a draft or asks for one missing detail. It saves each answer with the message and resumes automatically. When a reply address is present, staff can copy the draft into the existing email editor, edit it, and send it from there.
