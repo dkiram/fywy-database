@@ -1,10 +1,18 @@
 """Structured tools an AI can request during a staff-assisted reply."""
 
 import json
+from urllib.request import Request, urlopen
 
 ASK_STAFF = "ask_staff"
 QUESTION_TYPES = ("yes_no", "text")
 MAX_QUESTIONS = 5
+
+
+def fetch_website_message_context(url, run_token):
+    """Read the current message context with the active run's scoped API credential."""
+    request = Request(url, headers={"Authorization": f"Bearer {run_token}", "Accept": "application/json"})
+    with urlopen(request, timeout=5) as response:
+        return json.load(response)
 
 STAFF_QUESTION_SCHEMA = {
     "type": "object",

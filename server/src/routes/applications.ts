@@ -5,6 +5,7 @@ import { Router } from "express";
 import type { NextFunction, Request, Response } from "express";
 import { pool } from "../db.js";
 import { advanceWebsiteMessageAi, getWebsiteMessageAi } from "./websiteMessageAi.js";
+import { getWebsiteMessageHistory } from "./websiteMessageConversation.js";
 import { replyToWebsiteMessage } from "./websiteMessageReplies.js";
 import { lockWebsiteReference, matchWebsiteReference } from "./websiteIntake.js";
 import { normalizeExactCustomerName } from "../huawei/matchOntCustomers.js";
@@ -502,6 +503,13 @@ applicationsRouter.post(
   requireAuth,
   requireApplicationDecisionRole,
   replyToWebsiteMessage,
+);
+
+applicationsRouter.get(
+  "/website-contact-messages/:messageId/history",
+  requireAuth,
+  requireApplicationDecisionRole,
+  getWebsiteMessageHistory,
 );
 
 applicationsRouter.get(

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../lib/api";
 import MessageAiCard from "./MessageAiCard";
+import MessageConversation from "./MessageConversation";
 
 const statusLabels = {
   new: "New",
@@ -62,6 +63,8 @@ function MessageDialog({ message, onClose, onStatusChange }: {
   const [sending, setSending] = useState(false);
   const [replyFeedback, setReplyFeedback] = useState<{ sent: boolean; text: string } | null>(null);
   const replyRequest = useRef<string | null>(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const refreshHistory = useCallback(() => setHistoryRevision(value => value + 1), []);
   const busy = saving || sending;
 
   useEffect(() => {
@@ -114,6 +117,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
       setReply("");
       replyRequest.current = null;
       setReplyFeedback({ sent: true, text: "Email sent." });
+      refreshHistory();
     } catch (failure) {
       setReplyFeedback({ sent: false, text: failure instanceof Error ? failure.message : "Could not send the reply." });
     } finally {
@@ -167,14 +171,18 @@ function MessageDialog({ message, onClose, onStatusChange }: {
               <dd className="mt-1 break-words text-sm">{message.telephone || "—"}</dd>
             </div>
           </dl>
-          <div className="rounded-xl bg-surface-container-low px-4 py-4">
-            <h3 className="mb-2 text-sm font-semibold">Message</h3>
-            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{message.message}</p>
-          </div>
+          <MessageConversation
+            messageId={message.message_id}
+            original={message.message}
+            submittedAt={message.submitted_at}
+            revision={historyRevision}
+            formatDate={date => submittedAt.format(new Date(date))}
+          />
 
           {(message.status === "new" || message.status === "follow_up") && (
             <MessageAiCard
               messageId={message.message_id}
+              onHistoryChange={refreshHistory}
               canUseDraft={!busy && !reply.trim()}
               onUseDraft={message.email ? draft => {
                 setReply(draft);

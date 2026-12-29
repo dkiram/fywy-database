@@ -16,6 +16,8 @@ Both Fygaro payment links send successful payments to `POST https://intake.fywyc
 
 ## AI reply assistant
 
-Apply migration `092_add_website_message_ai.sql` and set `WEBSITE_MESSAGE_AI_OLLAMA_URL` to the private Ollama address reachable by the API. Set `WEBSITE_MESSAGE_AI_MODEL` if the Ollama host uses a model other than `qwen3:8b`. Rebuild and restart the API. The assistant is available when the Ollama URL is configured.
+Apply migrations `092_add_website_message_ai.sql` and `093_add_website_message_history_dates.sql`. Set `WEBSITE_MESSAGE_AI_OLLAMA_URL` to the private Ollama address reachable by the API. Set `WEBSITE_MESSAGE_AI_MODEL` if the Ollama host uses a model other than `qwen3:8b`. Rebuild and restart the API. The message dialog shows an availability notice if the Ollama URL is missing.
 
 When staff open a New or Follow up message, the assistant prepares a draft or asks for one missing detail. It saves each answer with the message and resumes automatically. When a reply address is present, staff can copy the draft into the existing email editor, edit it, and send it from there.
+
+The conversation shows the website submission, answered AI questions, staff answers, the AI draft, and emails sent through the message dialog. The Python worker reads the message, up to four sent replies, and staff answers through a read-only loopback API. The API accepts the credential for the active run on that message and does not provide database credentials to the worker or model.

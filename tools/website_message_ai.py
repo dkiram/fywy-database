@@ -9,6 +9,7 @@ from ai_tools import (
     MAX_QUESTIONS,
     STAFF_QUESTION_SCHEMA,
     display_answer,
+    fetch_website_message_context,
     staff_question,
     staff_tool_turns,
 )
@@ -163,6 +164,8 @@ def next_step(case):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(next_step(json.load(sys.stdin))))
+        run = json.load(sys.stdin)
+        case = fetch_website_message_context(run["context_url"], run["run_token"])
+        print(json.dumps(next_step(case)))
     except (KeyError, OSError, RuntimeError, TypeError, ValueError):
         sys.exit("The website message AI could not complete this step.")

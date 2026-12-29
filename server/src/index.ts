@@ -17,6 +17,7 @@ import {
   clearFailedLogins,
 } from "./loginThrottle.js";
 import applicationsRouter from "./routes/applications.js";
+import { getWebsiteMessageAiContext } from "./routes/websiteMessageConversation.js";
 import paymentsRouter from "./routes/payments.js";
 import applicationRefundsRouter from "./routes/applicationRefunds.js";
 import accountsRouter from "./routes/accounts.js";
@@ -92,6 +93,7 @@ if (IS_PRODUCTION) {
 }
 
 app.use("/api/website", websiteIntakeRouter);
+app.get("/internal/website-message-ai/:messageId", getWebsiteMessageAiContext);
 app.use(express.json());
 
 /**

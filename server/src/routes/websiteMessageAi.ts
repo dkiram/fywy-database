@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { Request, Response } from "express";
 import { pool } from "../db.js";
+import { validWebsiteMessageId } from "./websiteMessageConversation.js";
+import type { SavedAnswer } from "./websiteMessageConversation.js";
 
-type Answer = boolean | string;
 type StaffQuestion = { type: "yes_no" | "text"; question: string };
-type SavedAnswer = StaffQuestion & { id: string; answer: Answer; date: string; employeeId: string };
 type AiOutput =
   | { status: "question"; question: StaffQuestion }
   | { status: "draft"; draft: string }
@@ -15,12 +15,10 @@ type State =
   | Exclude<AiOutput, { status: "question" }>
   | { status: "question"; question: StaffQuestion & { id: string } }
   | { status: "working" | "failed" | "idle" | "disabled" };
-type SavedState = { state: State; answers: SavedAnswer[] };
-type Message = { status: string; first_name: string; body: string; submitted_at: Date };
+type SavedState = { state: State; answers: (SavedAnswer & { employeeId: string })[]; state_changed_at: Date | null };
 
 const aiEnabled = () => Boolean(process.env.WEBSITE_MESSAGE_AI_OLLAMA_URL);
 const eligible = (status: string) => status === "new" || status === "follow_up";
-const validMessageId = (id: unknown): id is string => typeof id === "string" && /^[1-9]\d{0,17}$/.test(id);
 const effectiveState = `
   CASE WHEN state->>'status' = 'working' AND run_until <= now()
        THEN '{"status":"failed"}'::jsonb ELSE state END AS state`;
@@ -62,28 +60,22 @@ function runPython(input: object): Promise<AiOutput> {
   });
 }
 
-async function finishRun(messageId: string, runId: string, message: Message, answers: SavedAnswer[]) {
+async function finishRun(messageId: string, runId: string, port: number) {
   let state: State;
   try {
-    const replies = await pool.query(
-      `SELECT sent_at AS date, left(body, 1500) AS body FROM public.website_message_replies
-       WHERE message_id = $1 AND sent_at IS NOT NULL ORDER BY sent_at DESC, request_id DESC LIMIT 4`,
-      [messageId],
-    );
     const result = await runPython({
-      message: { ...message, body: message.body.slice(0, 8000) },
-      history: answers.map(({ type, question, answer, date }) => ({ type, question, answer, date })),
-      replies: replies.rows.reverse(),
+      context_url: `http://127.0.0.1:${port}/internal/website-message-ai/${messageId}`,
+      run_token: runId,
     });
     state = result.status === "question"
       ? { status: "question", question: { id: runId, ...result.question } }
       : result;
   } catch {
-    console.error("Website message AI could not complete", messageId, runId);
+    console.error("Website message AI could not complete", messageId);
     state = { status: "failed" };
   }
   await pool.query(
-    `UPDATE public.website_message_ai SET state = $3::jsonb
+    `UPDATE public.website_message_ai SET state = $3::jsonb, state_changed_at = now()
      WHERE message_id = $1 AND run_id = $2 AND run_until > now()`,
     [messageId, runId, JSON.stringify(state)],
   );
@@ -92,7 +84,7 @@ async function finishRun(messageId: string, runId: string, message: Message, ans
 export async function getWebsiteMessageAi(req: Request, res: Response) {
   res.set("Cache-Control", "no-store");
   const { messageId } = req.params;
-  if (!validMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
+  if (!validWebsiteMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
   if (!aiEnabled()) return res.json({ status: "disabled" });
   try {
     const result = await pool.query<{ status: string; state: State | null }>(
@@ -111,8 +103,10 @@ export async function getWebsiteMessageAi(req: Request, res: Response) {
 
 export async function advanceWebsiteMessageAi(req: Request, res: Response) {
   const { messageId } = req.params;
-  if (!validMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
+  if (!validWebsiteMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
   if (!aiEnabled()) return res.json({ status: "disabled" });
+  const port = req.socket.localPort;
+  if (!port) return res.status(503).json({ error: "Could not reach the AI context API." });
   const { questionId, answer, retry } = req.body ?? {};
   if ((questionId !== undefined && typeof questionId !== "string") ||
       (questionId === undefined && answer !== undefined) ||
@@ -125,8 +119,8 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
   try {
     await client.query("BEGIN");
     // Lock the message briefly to serialize opening, retrying and answering across staff sessions.
-    const messages = await client.query<Message>(
-      `SELECT status, first_name, message AS body, submitted_at FROM public.website_contact_messages
+    const messages = await client.query<{ status: string }>(
+      `SELECT status FROM public.website_contact_messages
        WHERE message_id = $1 FOR UPDATE`,
       [messageId],
     );
@@ -137,7 +131,7 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
       return res.json({ status: "disabled" });
     }
     const saved = await client.query<SavedState>(
-      `SELECT ${effectiveState}, answers FROM public.website_message_ai WHERE message_id = $1 FOR UPDATE`,
+      `SELECT ${effectiveState}, answers, state_changed_at FROM public.website_message_ai WHERE message_id = $1 FOR UPDATE`,
       [messageId],
     );
     const state = saved.rows[0]?.state;
@@ -161,6 +155,7 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
       }
       answers.push({
         ...state.question, answer: value, date: new Date().toISOString(),
+        questionDate: saved.rows[0].state_changed_at?.toISOString() ?? null,
         employeeId: String(req.session.employee!.employeeId),
       });
     } else if (state && !(state.status === "failed" && retry === true)) {
@@ -177,8 +172,8 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
       [messageId, JSON.stringify(answers), runId],
     );
     await client.query("COMMIT");
-    void finishRun(messageId, runId, message, answers).catch(() => {
-      console.error("Could not save website message AI result", messageId, runId);
+    void finishRun(messageId, runId, port).catch(() => {
+      console.error("Could not save website message AI result", messageId);
     });
     return res.status(202).json({ status: "working" });
   } catch {

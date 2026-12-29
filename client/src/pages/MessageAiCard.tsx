@@ -55,10 +55,11 @@ function StaffQuestionCard({ question, pending, onAnswer }: {
   );
 }
 
-export default function MessageAiCard({ messageId, canUseDraft, onUseDraft }: {
+export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHistoryChange }: {
   messageId: string;
   canUseDraft: boolean;
   onUseDraft?: (draft: string) => void;
+  onHistoryChange: () => void;
 }) {
   const url = `/api/website-contact-messages/${messageId}/ai`;
   const [state, setState] = useState<AiState>({ status: "idle" });
@@ -83,6 +84,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft }: {
         if (!response.ok) throw new Error(data.error || "Could not load the AI assistant.");
         if (controller.signal.aborted) return;
         setState(data);
+        if (data.status === "draft") onHistoryChange();
         if (!start && data.status === "working") timer = setTimeout(() => void load(false), 1500);
       } catch (failure) {
         if (!controller.signal.aborted) {
@@ -97,7 +99,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft }: {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [url, state.status, attempt]);
+  }, [url, state.status, attempt, onHistoryChange]);
 
   async function submit(body: object) {
     if (pending) return;
@@ -111,10 +113,14 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft }: {
       });
       const data = await response.json();
       if (!response.ok) {
-        if (response.status === 409) setState(data.state ?? { status: "idle" });
+        if (response.status === 409) {
+          setState(data.state ?? { status: "idle" });
+          onHistoryChange();
+        }
         throw new Error(data.error || "Could not continue with the AI assistant.");
       }
       setState(data);
+      onHistoryChange();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not continue with the AI assistant.");
     } finally {
@@ -122,7 +128,10 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft }: {
     }
   }
 
-  if (state.status === "disabled" || (state.status === "idle" && !error)) return null;
+  if (state.status === "disabled") {
+    return <p className="text-sm text-on-surface-variant">The AI reply assistant is unavailable. Check the server’s Ollama configuration.</p>;
+  }
+  if ((state.status === "idle" && !error) || (state.status === "draft" && !onUseDraft)) return null;
   const question = state.status === "question" ? state.question : null;
 
   return (
@@ -142,10 +151,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft }: {
       {state.status === "working" && !error && <p role="status" className="text-sm text-on-surface-variant">Preparing a reply…</p>}
       {state.status === "review" && <p className="break-words text-sm text-on-surface-variant">{state.reason}</p>}
       {state.status === "draft" && (
-        <>
-          <p className="whitespace-pre-wrap break-words text-sm">{state.draft}</p>
-          {onUseDraft && <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft(state.draft)} className={primaryButton}>Use draft</button>}
-        </>
+        <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft)} className={primaryButton}>Use draft</button>
       )}
       {error && <p role="alert" className="text-sm text-error">{error}</p>}
       {state.status === "failed" && (
