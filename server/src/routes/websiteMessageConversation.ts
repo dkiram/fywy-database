@@ -21,6 +21,12 @@ export function validWebsiteMessageId(id: unknown): id is string {
   return typeof id === "string" && /^[1-9]\d{0,17}$/.test(id);
 }
 
+export function readWebsiteAiRunToken(req: Request) {
+  const peer = req.socket.remoteAddress;
+  if (peer !== "127.0.0.1" && peer !== "::1" && peer !== "::ffff:127.0.0.1") return undefined;
+  return req.get("authorization")?.match(/^Bearer ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/)?.[1];
+}
+
 export async function getWebsiteMessageHistory(req: Request, res: Response) {
   res.set("Cache-Control", "no-store");
   const { messageId } = req.params;
@@ -79,10 +85,8 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
 export async function getWebsiteMessageAiContext(req: Request, res: Response) {
   res.set("Cache-Control", "no-store");
   const { messageId } = req.params;
-  const runId = req.get("authorization")?.match(/^Bearer ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/)?.[1];
-  const peer = req.socket.remoteAddress;
-  if (!validWebsiteMessageId(messageId) || !runId ||
-      (peer !== "127.0.0.1" && peer !== "::1" && peer !== "::ffff:127.0.0.1")) {
+  const runId = readWebsiteAiRunToken(req);
+  if (!validWebsiteMessageId(messageId) || !runId) {
     return res.sendStatus(404);
   }
   try {

@@ -18,6 +18,10 @@ Both Fygaro payment links send successful payments to `POST https://intake.fywyc
 
 Apply migrations `092_add_website_message_ai.sql` and `093_add_website_message_history_dates.sql`. Set `WEBSITE_MESSAGE_AI_OLLAMA_URL` to the private Ollama address reachable by the API. Set `WEBSITE_MESSAGE_AI_MODEL` if the Ollama host uses a model other than `qwen3:8b`. Rebuild and restart the API. The message dialog shows an availability notice if the Ollama URL is missing.
 
-When staff open a New or Follow up message, the assistant prepares a draft or asks for one missing detail. It saves each answer with the message and resumes automatically. When a reply address is present, staff can copy the draft into the existing email editor, edit it, and send it from there.
+Apply `094_add_website_message_ai_queue.sql` for live routing and account lookups. Qwen handles routine questions and classifies New website messages oldest first. Serious service cases move to a separate queue using `WEBSITE_MESSAGE_AI_SERVICE_MODEL` (default `inkling-cs:latest`). Each queue runs one job at a time. Both models share the configured Ollama server. Cases needing unavailable account or live outage data remain for staff review.
+
+Opening a New or Follow up message also queues it if it has not been handled. Staff can answer questions or confirm a customer account in the dialog. An account link lets the assistant read the posted balance, recorded service status, recent payments, receipt status and service tickets for that account. Verify ownership before linking. Removing the link clears the provisional AI conversation for the previous account. Emails sent from the dialog stay in the history.
+
+When a reply address is present, staff can copy the draft into the existing email editor, edit it, and send it from there.
 
 The conversation shows the website submission, answered AI questions, staff answers, the AI draft, and emails sent through the message dialog. The Python worker reads the message, up to four sent replies, and staff answers through a read-only loopback API. The API accepts the credential for the active run on that message and does not provide database credentials to the worker or model.

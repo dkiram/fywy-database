@@ -6,7 +6,8 @@ type AiState =
   | { status: "question"; question: Question }
   | { status: "draft"; draft: string }
   | { status: "review"; reason: string }
-  | { status: "idle" | "disabled" | "working" | "failed" };
+  | { status: "queued" | "working"; lane?: "routine" | "service" }
+  | { status: "idle" | "disabled" | "failed" };
 
 const primaryButton = "rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50";
 const outlinedButton = "rounded-lg border border-outline-variant px-4 py-2 text-sm font-medium hover:bg-surface-container disabled:opacity-50";
@@ -68,7 +69,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (state.status !== "idle" && state.status !== "working") return;
+    if (state.status !== "idle" && state.status !== "working" && state.status !== "queued") return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
 
@@ -85,7 +86,9 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
         if (controller.signal.aborted) return;
         setState(data);
         if (data.status === "draft") onHistoryChange();
-        if (!start && data.status === "working") timer = setTimeout(() => void load(false), 1500);
+        if (!start && (data.status === "working" || data.status === "queued")) {
+          timer = setTimeout(() => void load(false), 2500);
+        }
       } catch (failure) {
         if (!controller.signal.aborted) {
           setError(failure instanceof Error ? failure.message : "Could not load the AI assistant.");
@@ -137,7 +140,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
   return (
     <section aria-labelledby="message-ai-title" className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-4">
       <h3 id="message-ai-title" className="text-sm font-semibold">
-        {question ? "Question from the AI" : "Reply assistant"}
+        {question ? "Question from Jolyne" : "Jolyne · Reply assistant"}
       </h3>
       {question && (
         <StaffQuestionCard
@@ -148,8 +151,22 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
         />
       )}
       {pending && <p role="status" className="text-sm text-on-surface-variant">{question ? "Submitting answer…" : "Retrying…"}</p>}
-      {state.status === "working" && !error && <p role="status" className="text-sm text-on-surface-variant">Preparing a reply…</p>}
-      {state.status === "review" && <p className="break-words text-sm text-on-surface-variant">{state.reason}</p>}
+      {state.status === "queued" && !error && (
+        <p role="status" className="text-sm text-on-surface-variant">
+          {state.lane === "service" ? "Queued for Inkling’s service review." : "Queued for the reply assistant."}
+        </p>
+      )}
+      {state.status === "working" && !error && (
+        <p role="status" className="text-sm text-on-surface-variant">
+          {state.lane === "service" ? "Inkling is reviewing the service issue…" : "Preparing a reply…"}
+        </p>
+      )}
+      {state.status === "review" && (
+        <>
+          <p className="break-words text-sm text-on-surface-variant">{state.reason}</p>
+          <button type="button" disabled={pending} onClick={() => void submit({ retry: true })} className={outlinedButton}>Try a new draft</button>
+        </>
+      )}
       {state.status === "draft" && (
         <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft)} className={primaryButton}>Use draft</button>
       )}
@@ -160,7 +177,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
           <button type="button" disabled={pending} onClick={() => void submit({ retry: true })} className={outlinedButton}>Retry</button>
         </>
       )}
-      {error && (state.status === "idle" || state.status === "working") && (
+      {error && (state.status === "idle" || state.status === "working" || state.status === "queued") && (
         <button type="button" onClick={() => { setError(""); setAttempt(value => value + 1); }} className={outlinedButton}>Try again</button>
       )}
     </section>

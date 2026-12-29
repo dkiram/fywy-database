@@ -379,7 +379,7 @@ class OllamaIncompleteReply(RuntimeError):
 def call_ollama(model, incoming, sources, *, task_prompt="", repair_placeholder=False,
                 timeout=180, system_instructions=SYSTEM_PROMPT,
                 response_format=RESPONSE_FORMAT, extra_data=None,
-                continuation=(),
+                continuation=(), num_predict=900,
                 base_url="http://127.0.0.1:11434"):
     email_data = {
         "subject": incoming["subject"][:500],
@@ -400,7 +400,7 @@ def call_ollama(model, incoming, sources, *, task_prompt="", repair_placeholder=
         "stream": False,
         "think": False,
         "format": response_format,
-        "options": {"temperature": 0, "num_ctx": 12288, "num_predict": 900},
+        "options": {"temperature": 0, "num_ctx": 12288, "num_predict": num_predict},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(

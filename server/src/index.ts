@@ -18,6 +18,8 @@ import {
 } from "./loginThrottle.js";
 import applicationsRouter from "./routes/applications.js";
 import { getWebsiteMessageAiContext } from "./routes/websiteMessageConversation.js";
+import { readWebsiteAiAccountTool } from "./routes/websiteMessageAiAccount.js";
+import { startWebsiteMessageAiQueue } from "./routes/websiteMessageAi.js";
 import paymentsRouter from "./routes/payments.js";
 import applicationRefundsRouter from "./routes/applicationRefunds.js";
 import accountsRouter from "./routes/accounts.js";
@@ -94,6 +96,7 @@ if (IS_PRODUCTION) {
 
 app.use("/api/website", websiteIntakeRouter);
 app.get("/internal/website-message-ai/:messageId", getWebsiteMessageAiContext);
+app.get("/internal/website-message-ai/:messageId/tools/:tool", readWebsiteAiAccountTool);
 app.use(express.json());
 
 /**
@@ -3434,6 +3437,7 @@ const server = app.listen(PORT, HOST, () => {
 const stopDelinquentAutomation = startDelinquentAutomation();
 const stopReconnectionAutomation = startReconnectionAutomation();
 const stopDisconnectionEmailReminders = startDisconnectionEmailReminders();
+const stopWebsiteMessageAiQueue = startWebsiteMessageAiQueue(PORT);
 
 /**
  * Containers are stopped with SIGTERM. Closing the HTTP server and the database
@@ -3444,6 +3448,7 @@ function shutdown(signal: string) {
   stopDelinquentAutomation();
   stopReconnectionAutomation();
   stopDisconnectionEmailReminders();
+  stopWebsiteMessageAiQueue();
 
   server.close(() => {
     pool.end().then(

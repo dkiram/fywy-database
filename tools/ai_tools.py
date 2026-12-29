@@ -6,6 +6,7 @@ from urllib.request import Request, urlopen
 ASK_STAFF = "ask_staff"
 QUESTION_TYPES = ("yes_no", "text")
 MAX_QUESTIONS = 5
+ACCOUNT_TOOLS = ("account", "payments", "receipts", "service_issues")
 
 
 def fetch_website_message_context(url, run_token):
@@ -13,6 +14,14 @@ def fetch_website_message_context(url, run_token):
     request = Request(url, headers={"Authorization": f"Bearer {run_token}", "Accept": "application/json"})
     with urlopen(request, timeout=5) as response:
         return json.load(response)
+
+
+def fetch_account_records(context_url, run_token, tool):
+    """Read one approved view of the verified account attached to this message."""
+    if tool not in ACCOUNT_TOOLS:
+        raise ValueError("Unknown account tool.")
+    return fetch_website_message_context(f"{context_url}/tools/{tool}", run_token)
+
 
 STAFF_QUESTION_SCHEMA = {
     "type": "object",

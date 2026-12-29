@@ -5,25 +5,38 @@ import type { Request, Response } from "express";
 import { pool } from "../db.js";
 import { validWebsiteMessageId } from "./websiteMessageConversation.js";
 import type { SavedAnswer } from "./websiteMessageConversation.js";
+import { isAccountTool } from "./websiteMessageAiAccount.js";
+import type { AccountTool } from "./websiteMessageAiAccount.js";
 
+type Lane = "routine" | "service";
+type AiJob = { message_id: string; run_id: string; lookup_tools: AccountTool[]; attempts: number };
 type StaffQuestion = { type: "yes_no" | "text"; question: string };
 type AiOutput =
   | { status: "question"; question: StaffQuestion }
   | { status: "draft"; draft: string }
   | { status: "review"; reason: string };
+type WorkerOutput = AiOutput | { status: "route_service"; lookups: AccountTool[]; requiresLiveOutage: boolean };
 type State =
   | Exclude<AiOutput, { status: "question" }>
   | { status: "question"; question: StaffQuestion & { id: string } }
-  | { status: "working" | "failed" | "idle" | "disabled" };
-type SavedState = { state: State; answers: (SavedAnswer & { employeeId: string })[]; state_changed_at: Date | null };
+  | { status: "queued" | "working"; lane?: Lane }
+  | { status: "failed" | "idle" | "disabled" };
+type SavedState = {
+  state: State;
+  answers: (SavedAnswer & { employeeId: string })[];
+  state_changed_at: Date | null;
+  worker_lane: Lane;
+};
 
 const aiEnabled = () => Boolean(process.env.WEBSITE_MESSAGE_AI_OLLAMA_URL);
 const eligible = (status: string) => status === "new" || status === "follow_up";
 const effectiveState = `
   CASE WHEN state->>'status' = 'working' AND run_until <= now()
-       THEN '{"status":"failed"}'::jsonb ELSE state END AS state`;
+       THEN CASE WHEN attempts < 2 THEN jsonb_build_object('status', 'queued', 'lane', worker_lane)
+                 ELSE '{"status":"failed"}'::jsonb END
+       ELSE state END AS state`;
 
-function runPython(input: object): Promise<AiOutput> {
+function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<WorkerOutput> {
   const script = process.env.WEBSITE_MESSAGE_AI_SCRIPT
     || fileURLToPath(new URL("../../../tools/website_message_ai.py", import.meta.url));
   return new Promise((resolve, reject) => {
@@ -32,14 +45,21 @@ function runPython(input: object): Promise<AiOutput> {
         PATH: process.env.PATH,
         WEBSITE_MESSAGE_AI_OLLAMA_URL: process.env.WEBSITE_MESSAGE_AI_OLLAMA_URL,
         WEBSITE_MESSAGE_AI_MODEL: process.env.WEBSITE_MESSAGE_AI_MODEL,
+        WEBSITE_MESSAGE_AI_SERVICE_MODEL: process.env.WEBSITE_MESSAGE_AI_SERVICE_MODEL,
       },
       encoding: "utf8",
-      timeout: 185_000,
+      timeout: lane === "service" ? 680_000 : 250_000,
       maxBuffer: 64_000,
+      signal,
     }, (error, stdout) => {
       if (error) return reject(error);
       try {
-        const result = JSON.parse(stdout) as AiOutput;
+        const result = JSON.parse(stdout) as WorkerOutput;
+        if (lane === "routine" && result.status === "route_service" && Array.isArray(result.lookups)
+            && result.lookups.length <= 4 && result.lookups.every(isAccountTool)
+            && typeof result.requiresLiveOutage === "boolean") {
+          return resolve(result);
+        }
         if (result.status === "question" && ["text", "yes_no"].includes(result.question.type)
             && result.question.question.trim() && result.question.question.length <= 500) {
           return resolve(result);
@@ -60,25 +80,134 @@ function runPython(input: object): Promise<AiOutput> {
   });
 }
 
-async function finishRun(messageId: string, runId: string, port: number) {
+async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSignal) {
+  const { message_id: messageId, run_id: runId } = job;
   let state: State;
+  let retryDelay = 0;
   try {
     const result = await runPython({
       context_url: `http://127.0.0.1:${port}/internal/website-message-ai/${messageId}`,
       run_token: runId,
-    });
-    state = result.status === "question"
-      ? { status: "question", question: { id: runId, ...result.question } }
-      : result;
+      lane, lookups: job.lookup_tools,
+    }, lane, signal);
+    if (result.status === "route_service") {
+      if (result.requiresLiveOutage) {
+        state = { status: "review", reason: "Check live outage information before replying." };
+      } else {
+        await pool.query(
+          `UPDATE public.website_message_ai SET state = '{"status":"queued","lane":"service"}',
+               worker_lane = 'service', lookup_tools = $3, attempts = 0, run_until = now(), state_changed_at = now()
+           WHERE message_id = $1 AND run_id = $2 AND run_until > now()`,
+          [messageId, runId, result.lookups],
+        );
+        return;
+      }
+    } else {
+      state = result.status === "question"
+        ? { status: "question", question: { id: runId, ...result.question } }
+        : result;
+    }
   } catch {
-    console.error("Website message AI could not complete", messageId);
-    state = { status: "failed" };
+    if (!signal.aborted) console.error("Website message AI could not complete", messageId);
+    if (signal.aborted || job.attempts < 2) {
+      state = { status: "queued", lane };
+      retryDelay = signal.aborted ? 0 : 20;
+    } else {
+      state = { status: "failed" };
+    }
   }
   await pool.query(
-    `UPDATE public.website_message_ai SET state = $3::jsonb, state_changed_at = now()
+    `UPDATE public.website_message_ai SET state = $3::jsonb, state_changed_at = now(),
+         run_until = CASE WHEN $3::jsonb->>'status' = 'queued'
+                          THEN now() + ($4::int * interval '1 second') ELSE run_until END
      WHERE message_id = $1 AND run_id = $2 AND run_until > now()`,
-    [messageId, runId, JSON.stringify(state)],
+    [messageId, runId, JSON.stringify(state), retryDelay],
   );
+}
+
+async function claimJob(lane: Lane): Promise<AiJob | undefined> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const lock = await client.query<{ acquired: boolean }>(
+      "SELECT pg_try_advisory_xact_lock(214631, $1::int) AS acquired", [lane === "routine" ? 1 : 2],
+    );
+    if (!lock.rows[0].acquired) {
+      await client.query("COMMIT");
+      return;
+    }
+    const active = await client.query(
+      `SELECT 1 FROM public.website_message_ai WHERE worker_lane = $1
+       AND state->>'status' = 'working' AND run_until > now() LIMIT 1`, [lane],
+    );
+    if (active.rowCount) {
+      await client.query("COMMIT");
+      return;
+    }
+    if (lane === "routine") {
+      // Admit live website submissions oldest first. Imported messages can
+      // still enter the queue when a staff member opens them.
+      await client.query(
+        `INSERT INTO public.website_message_ai (message_id, state, run_id, run_until)
+         SELECT m.message_id, '{"status":"queued","lane":"routine"}', $1, now()
+         FROM public.website_contact_messages m
+         WHERE m.source = 'website' AND m.status = 'new'
+           AND NOT EXISTS (SELECT 1 FROM public.website_message_ai ai WHERE ai.message_id = m.message_id)
+         ORDER BY m.submitted_at, m.message_id LIMIT 1 FOR KEY SHARE OF m SKIP LOCKED
+         ON CONFLICT (message_id) DO NOTHING`, [randomUUID()],
+      );
+    }
+    const claimed = await client.query<AiJob>(
+      `WITH candidate AS (
+         SELECT ai.message_id FROM public.website_message_ai ai
+         JOIN public.website_contact_messages m USING (message_id)
+         WHERE ai.worker_lane = $1 AND m.status IN ('new', 'follow_up')
+           AND ((ai.state->>'status' = 'queued' AND ai.run_until <= now())
+                OR (ai.state->>'status' = 'working' AND ai.run_until <= now() AND ai.attempts < 2))
+         ORDER BY m.submitted_at, m.message_id
+         LIMIT 1 FOR UPDATE OF ai SKIP LOCKED
+       )
+       UPDATE public.website_message_ai ai
+       SET state = jsonb_build_object('status', 'working', 'lane', $1::text), run_id = $2,
+           run_until = now() + ($3::int * interval '1 second'), attempts = ai.attempts + 1
+       FROM candidate WHERE ai.message_id = candidate.message_id
+       RETURNING ai.message_id, ai.run_id, ai.lookup_tools, ai.attempts`,
+      [lane, randomUUID(), lane === "service" ? 700 : 270],
+    );
+    await client.query("COMMIT");
+    return claimed.rows[0];
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export function startWebsiteMessageAiQueue(port: number) {
+  const controller = new AbortController();
+  if (!aiEnabled()) return () => controller.abort();
+  const running = new Set<Lane>();
+  async function tick(lane: Lane) {
+    if (controller.signal.aborted || running.has(lane)) return;
+    running.add(lane);
+    try {
+      const job = await claimJob(lane);
+      if (job) await finishRun(job, lane, port, controller.signal);
+    } catch {
+      if (!controller.signal.aborted) console.error("Website message AI queue failed", lane);
+    } finally {
+      running.delete(lane);
+    }
+  }
+  const timer = setInterval(() => {
+    void tick("routine");
+    void tick("service");
+  }, 2500).unref();
+  return () => {
+    clearInterval(timer);
+    controller.abort();
+  };
 }
 
 export async function getWebsiteMessageAi(req: Request, res: Response) {
@@ -105,8 +234,6 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
   const { messageId } = req.params;
   if (!validWebsiteMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
   if (!aiEnabled()) return res.json({ status: "disabled" });
-  const port = req.socket.localPort;
-  if (!port) return res.status(503).json({ error: "Could not reach the AI context API." });
   const { questionId, answer, retry } = req.body ?? {};
   if ((questionId !== undefined && typeof questionId !== "string") ||
       (questionId === undefined && answer !== undefined) ||
@@ -131,7 +258,8 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
       return res.json({ status: "disabled" });
     }
     const saved = await client.query<SavedState>(
-      `SELECT ${effectiveState}, answers, state_changed_at FROM public.website_message_ai WHERE message_id = $1 FOR UPDATE`,
+      `SELECT ${effectiveState}, answers, state_changed_at, worker_lane
+       FROM public.website_message_ai WHERE message_id = $1 FOR UPDATE`,
       [messageId],
     );
     const state = saved.rows[0]?.state;
@@ -158,24 +286,22 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
         questionDate: saved.rows[0].state_changed_at?.toISOString() ?? null,
         employeeId: String(req.session.employee!.employeeId),
       });
-    } else if (state && !(state.status === "failed" && retry === true)) {
+    } else if (state && !(retry === true && (state.status === "failed" || state.status === "review"))) {
       await client.query("COMMIT");
       return res.json(state);
     }
 
-    const runId = randomUUID();
+    const queued = { status: "queued", lane: saved.rows[0]?.worker_lane ?? "routine" };
     await client.query(
       `INSERT INTO public.website_message_ai (message_id, state, answers, run_id, run_until)
-       VALUES ($1, '{"status":"working"}', $2::jsonb, $3, now() + interval '200 seconds')
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, now())
        ON CONFLICT (message_id) DO UPDATE SET state = EXCLUDED.state, answers = EXCLUDED.answers,
-           run_id = EXCLUDED.run_id, run_until = EXCLUDED.run_until`,
-      [messageId, JSON.stringify(answers), runId],
+           run_id = EXCLUDED.run_id, run_until = EXCLUDED.run_until, attempts = 0,
+           state_changed_at = now()`,
+      [messageId, JSON.stringify(queued), JSON.stringify(answers), randomUUID()],
     );
     await client.query("COMMIT");
-    void finishRun(messageId, runId, port).catch(() => {
-      console.error("Could not save website message AI result", messageId);
-    });
-    return res.status(202).json({ status: "working" });
+    return res.status(202).json(queued);
   } catch {
     await client.query("ROLLBACK").catch(() => {});
     console.error("Could not advance website message AI", messageId);

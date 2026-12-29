@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../lib/api";
 import MessageAiCard from "./MessageAiCard";
 import MessageConversation from "./MessageConversation";
+import MessageAccountLink from "./MessageAccountLink";
 
 const statusLabels = {
   new: "New",
@@ -63,6 +64,8 @@ function MessageDialog({ message, onClose, onStatusChange }: {
   const [sending, setSending] = useState(false);
   const [replyFeedback, setReplyFeedback] = useState<{ sent: boolean; text: string } | null>(null);
   const replyRequest = useRef<string | null>(null);
+  const replyFromAi = useRef(false);
+  const [accountRevision, setAccountRevision] = useState(0);
   const [historyRevision, setHistoryRevision] = useState(0);
   const refreshHistory = useCallback(() => setHistoryRevision(value => value + 1), []);
   const busy = saving || sending;
@@ -116,6 +119,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
       setStatus(data.status);
       setReply("");
       replyRequest.current = null;
+      replyFromAi.current = false;
       setReplyFeedback({ sent: true, text: "Email sent." });
       refreshHistory();
     } catch (failure) {
@@ -180,17 +184,34 @@ function MessageDialog({ message, onClose, onStatusChange }: {
           />
 
           {(message.status === "new" || message.status === "follow_up") && (
-            <MessageAiCard
-              messageId={message.message_id}
-              onHistoryChange={refreshHistory}
-              canUseDraft={!busy && !reply.trim()}
-              onUseDraft={message.email ? draft => {
-                setReply(draft);
-                replyRequest.current = null;
-                setReplyFeedback(null);
-                dialogRef.current?.querySelector<HTMLTextAreaElement>("#message-reply")?.focus();
-              } : undefined}
-            />
+            <>
+              <MessageAccountLink
+                messageId={message.message_id}
+                disabled={busy}
+                onChange={() => {
+                  if (replyFromAi.current) {
+                    setReply("");
+                    replyRequest.current = null;
+                    replyFromAi.current = false;
+                  }
+                  setAccountRevision(value => value + 1);
+                  refreshHistory();
+                }}
+              />
+              <MessageAiCard
+                key={accountRevision}
+                messageId={message.message_id}
+                onHistoryChange={refreshHistory}
+                canUseDraft={!busy && !reply.trim()}
+                onUseDraft={message.email ? draft => {
+                  setReply(draft);
+                  replyFromAi.current = true;
+                  replyRequest.current = null;
+                  setReplyFeedback(null);
+                  dialogRef.current?.querySelector<HTMLTextAreaElement>("#message-reply")?.focus();
+                } : undefined}
+              />
+            </>
           )}
 
           <form onSubmit={sendReply} className="space-y-3 border-t border-surface-container pt-4">

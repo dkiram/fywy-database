@@ -3,9 +3,9 @@ import { apiFetch } from "../lib/api";
 
 const labels = {
   customer: "Customer",
-  ai_question: "AI question",
-  staff_answer: "Staff answer to AI",
-  ai_draft: "AI draft",
+  ai_question: "Jolyne’s question",
+  staff_answer: "Staff answer to Jolyne",
+  ai_draft: "Jolyne’s draft",
   staff_reply: "Staff email · Sent",
 };
 

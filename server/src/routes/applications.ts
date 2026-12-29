@@ -6,6 +6,7 @@ import type { NextFunction, Request, Response } from "express";
 import { pool } from "../db.js";
 import { advanceWebsiteMessageAi, getWebsiteMessageAi } from "./websiteMessageAi.js";
 import { getWebsiteMessageHistory } from "./websiteMessageConversation.js";
+import { getWebsiteMessageAccount, setWebsiteMessageAccount } from "./websiteMessageAiAccount.js";
 import { replyToWebsiteMessage } from "./websiteMessageReplies.js";
 import { lockWebsiteReference, matchWebsiteReference } from "./websiteIntake.js";
 import { normalizeExactCustomerName } from "../huawei/matchOntCustomers.js";
@@ -510,6 +511,20 @@ applicationsRouter.get(
   requireAuth,
   requireApplicationDecisionRole,
   getWebsiteMessageHistory,
+);
+
+applicationsRouter.get(
+  "/website-contact-messages/:messageId/account",
+  requireAuth,
+  requireApplicationDecisionRole,
+  getWebsiteMessageAccount,
+);
+
+applicationsRouter.put(
+  "/website-contact-messages/:messageId/account",
+  requireAuth,
+  requireApplicationDecisionRole,
+  setWebsiteMessageAccount,
 );
 
 applicationsRouter.get(
