@@ -73,7 +73,10 @@ COPY --from=deps         /deps/node_modules      ./node_modules
 COPY --from=server-build /build/server/dist      ./dist
 COPY --from=client-build /build/client/dist      ./client-dist
 COPY server/package.json ./package.json
-COPY --chmod=644 tools/ai_tools.py tools/mail_archive.py tools/website_message_ai.py ./tools/
+# Install fresh files so the NAS checkout's access ACLs do not enter the image.
+RUN --mount=type=bind,source=tools,target=/build-tools \
+    install -d -m 0755 /app/tools \
+ && install -m 0644 /build-tools/ai_tools.py /build-tools/mail_archive.py /build-tools/website_message_ai.py /app/tools/
 ENV WEBSITE_MESSAGE_AI_SCRIPT=/app/tools/website_message_ai.py
 
 USER node
