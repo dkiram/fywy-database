@@ -545,6 +545,113 @@ serviceTicketsRouter.get(
   }
 );
 
+export async function createServiceTicketRecord(client: PoolClient, employee: NonNullable<Request["session"]["employee"]>, input: {
+  customerId: number;
+  issueSummary: string;
+  description: string;
+  priority: TicketPriority;
+  reportedDate: string;
+  assignedEmployeeId: number | null;
+  poleBoxNumber: string;
+  portNumber: string;
+}) {
+  const { customerId, issueSummary, description, priority, reportedDate, assignedEmployeeId, poleBoxNumber, portNumber } = input;
+  const customerResult = await client.query(
+    `SELECT customer_id, name, pole_box_number, port_number FROM public.customers WHERE customer_id = $1 FOR UPDATE;`,
+    [customerId]
+  );
+  const customer = customerResult.rows[0];
+  if (!customer) {
+    return { code: 404, error: "Customer not found." };
+  }
+  // Serialize creation for this customer with the customer-row lock above.
+  // Only completed tickets permit a new one: cancelled and unresolved
+  // tickets still need staff to update the existing record.
+  const existingResult = await client.query(
+    `SELECT service_ticket_id, status, issue_summary
+     FROM public.service_tickets
+     WHERE customer_id = $1 AND status <> 'completed'
+     ORDER BY reported_date ASC, service_ticket_id ASC
+     LIMIT 1;`,
+    [customerId]
+  );
+  const existingTicket = existingResult.rows[0];
+  if (existingTicket) {
+    return { code: 409,
+      error: `This customer already has ticket #${existingTicket.service_ticket_id} that is not completed. Update the existing ticket instead.`,
+      existingTicket,
+    };
+  }
+
+  if (!(await validateAssignee(client, assignedEmployeeId))) {
+    return { code: 400, error: "Selected technician is unavailable." };
+  }
+
+  // The job-cap latch (migrations 076 and 077). Checked inside the
+  // transaction so two people assigning at once cannot both find room in
+  // the same last slot.
+  //
+  // Urgent goes through regardless, and there is no limit on how many -
+  // the cap exists to stop work being trickled at somebody all day, and a
+  // genuine emergency is not that. An urgent job lands on top of a full
+  // load rather than replacing one, and the latch stays shut behind it, so
+  // the exception cannot be used to keep feeding them ordinary work.
+  if (assignedEmployeeId !== null && priority !== "urgent") {
+    // This screen only ever raises repairs; an installation is dispatched
+    // from the applications router against its own separate cap.
+    const queue = await readTechnicianQueue(client, assignedEmployeeId, "repair");
+
+    if (queue && !queue.canTakeWork) {
+      return { code: 409, error: queueFullMessage(queue) };
+    }
+  }
+
+  const status: TicketStatus = assignedEmployeeId ? "assigned" : "open";
+  const ticketResult = await client.query(
+    `
+    INSERT INTO public.service_tickets (
+      customer_id, issue_summary, description, priority, status,
+      reported_date, assigned_employee_id, pole_box_number, port_number,
+      created_by_employee_id, updated_by_employee_id
+    ) VALUES (
+      $1, $2, NULLIF($3, ''), $4, $5,
+      COALESCE(NULLIF($6, '')::DATE, (CURRENT_TIMESTAMP AT TIME ZONE 'America/Jamaica')::DATE),
+      $7, NULLIF($8, ''), NULLIF($9, ''), $10, $10
+    )
+    RETURNING *;
+    `,
+    [
+      customerId,
+      issueSummary,
+      description,
+      priority,
+      status,
+      reportedDate,
+      assignedEmployeeId,
+      poleBoxNumber || customer.pole_box_number || "",
+      portNumber || customer.port_number || "",
+      employee.employeeId,
+    ]
+  );
+  const ticket = ticketResult.rows[0];
+  const historyNote = description || `Reported: ${issueSummary}`;
+
+  await client.query(
+    `INSERT INTO public.service_ticket_history
+      (service_ticket_id, event_type, from_status, to_status, note, changed_by_employee_id)
+     VALUES ($1, 'created', NULL, $2, $3, $4);`,
+    [ticket.service_ticket_id, status, historyNote, employee.employeeId]
+  );
+  await client.query(
+    `INSERT INTO public.audit_logs
+      (employee_id, actor_name, action, entity_type, entity_id, field_name, old_value, new_value, reason, occurred_at)
+     VALUES ($1, $2, 'Created service ticket', 'service_ticket', $3, 'status', NULL, $4, $5, CURRENT_TIMESTAMP);`,
+    [employee.employeeId, `${employee.firstName} ${employee.lastName}`, String(ticket.service_ticket_id), status, issueSummary]
+  );
+
+  return { ticket };
+}
+
 serviceTicketsRouter.post("/service-tickets", requireAuth, async (req, res) => {
   const employee = req.session.employee!;
   const customerId = parsePositiveId(req.body.customerId);
@@ -567,105 +674,16 @@ serviceTicketsRouter.post("/service-tickets", requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const customerResult = await client.query(
-      `SELECT customer_id, name, pole_box_number, port_number FROM public.customers WHERE customer_id = $1 FOR UPDATE;`,
-      [customerId]
-    );
-    const customer = customerResult.rows[0];
-    if (!customer) {
+    const result = await createServiceTicketRecord(client, employee, {
+      customerId, issueSummary, description, priority, reportedDate, assignedEmployeeId,
+      poleBoxNumber: cleanText(req.body.poleBoxNumber), portNumber: cleanText(req.body.portNumber),
+    });
+    if (!result.ticket) {
       await client.query("ROLLBACK");
-      return res.status(404).json({ error: "Customer not found." });
+      return res.status(result.code ?? 500).json({ error: result.error, existingTicket: result.existingTicket });
     }
-    // Serialize creation for this customer with the customer-row lock above.
-    // Only completed tickets permit a new one: cancelled and unresolved
-    // tickets still need staff to update the existing record.
-    const existingResult = await client.query(
-      `SELECT service_ticket_id, status, issue_summary
-       FROM public.service_tickets
-       WHERE customer_id = $1 AND status <> 'completed'
-       ORDER BY reported_date ASC, service_ticket_id ASC
-       LIMIT 1;`,
-      [customerId]
-    );
-    const existingTicket = existingResult.rows[0];
-    if (existingTicket) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({
-        error: `This customer already has ticket #${existingTicket.service_ticket_id} that is not completed. Update the existing ticket instead.`,
-        existingTicket,
-      });
-    }
-
-    if (!(await validateAssignee(client, assignedEmployeeId))) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ error: "Selected technician is unavailable." });
-    }
-
-    // The job-cap latch (migrations 076 and 077). Checked inside the
-    // transaction so two people assigning at once cannot both find room in
-    // the same last slot.
-    //
-    // Urgent goes through regardless, and there is no limit on how many -
-    // the cap exists to stop work being trickled at somebody all day, and a
-    // genuine emergency is not that. An urgent job lands on top of a full
-    // load rather than replacing one, and the latch stays shut behind it, so
-    // the exception cannot be used to keep feeding them ordinary work.
-    if (assignedEmployeeId !== null && priority !== "urgent") {
-      // This screen only ever raises repairs; an installation is dispatched
-      // from the applications router against its own separate cap.
-      const queue = await readTechnicianQueue(client, assignedEmployeeId, "repair");
-
-      if (queue && !queue.canTakeWork) {
-        await client.query("ROLLBACK");
-        return res.status(409).json({ error: queueFullMessage(queue) });
-      }
-    }
-
-    const status: TicketStatus = assignedEmployeeId ? "assigned" : "open";
-    const ticketResult = await client.query(
-      `
-      INSERT INTO public.service_tickets (
-        customer_id, issue_summary, description, priority, status,
-        reported_date, assigned_employee_id, pole_box_number, port_number,
-        created_by_employee_id, updated_by_employee_id
-      ) VALUES (
-        $1, $2, NULLIF($3, ''), $4, $5,
-        COALESCE(NULLIF($6, '')::DATE, (CURRENT_TIMESTAMP AT TIME ZONE 'America/Jamaica')::DATE),
-        $7, NULLIF($8, ''), NULLIF($9, ''), $10, $10
-      )
-      RETURNING *;
-      `,
-      [
-        customerId,
-        issueSummary,
-        description,
-        priority,
-        status,
-        reportedDate,
-        assignedEmployeeId,
-        cleanText(req.body.poleBoxNumber) || customer.pole_box_number || "",
-        cleanText(req.body.portNumber) || customer.port_number || "",
-        employee.employeeId,
-      ]
-    );
-    const ticket = ticketResult.rows[0];
-    const historyNote = description || `Reported: ${issueSummary}`;
-
-    await client.query(
-      `INSERT INTO public.service_ticket_history
-        (service_ticket_id, event_type, from_status, to_status, note, changed_by_employee_id)
-       VALUES ($1, 'created', NULL, $2, $3, $4);`,
-      [ticket.service_ticket_id, status, historyNote, employee.employeeId]
-    );
-    await client.query(
-      `INSERT INTO public.audit_logs
-        (employee_id, actor_name, action, entity_type, entity_id, field_name, old_value, new_value, reason, occurred_at)
-       VALUES ($1, $2, 'Created service ticket', 'service_ticket', $3, 'status', NULL, $4, $5, CURRENT_TIMESTAMP);`,
-      [employee.employeeId, `${employee.firstName} ${employee.lastName}`, String(ticket.service_ticket_id), status, issueSummary]
-    );
-
     await client.query("COMMIT");
-    res.status(201).json({ ticket });
+    res.status(201).json({ ticket: result.ticket });
   } catch (error) {
     await client.query("ROLLBACK");
     console.error("Could not create service ticket:", error);

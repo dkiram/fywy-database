@@ -7,6 +7,7 @@ const labels = {
   staff_answer: "Staff answer to Jolyne",
   ai_draft: "Jolyne’s draft",
   staff_reply: "Staff email · Sent",
+  staff_action: "Staff action",
 };
 
 type Turn = {
@@ -15,6 +16,7 @@ type Turn = {
   text: string;
   subject?: string | null;
   date: string | null;
+  sharedGuidance?: boolean;
 };
 
 export default function MessageConversation({ messageId, original, submittedAt, revision, formatDate }: {
@@ -62,7 +64,9 @@ export default function MessageConversation({ messageId, original, submittedAt, 
               ? "border border-primary/25 bg-primary/5" : "bg-surface-container-low"
           }`}>
             <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-              <p className="text-xs font-semibold text-on-surface-variant">{labels[turn.kind]}</p>
+              <p className="text-xs font-semibold text-on-surface-variant">
+                {labels[turn.kind]}{turn.sharedGuidance ? " · Saved as reusable guidance" : ""}
+              </p>
               {turn.date && <time dateTime={turn.date} className="text-xs text-on-surface-variant">{formatDate(turn.date)}</time>}
             </div>
             {turn.subject && <p className="mb-1 break-words text-sm font-semibold">{turn.subject}</p>}

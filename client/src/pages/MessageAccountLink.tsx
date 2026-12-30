@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "../lib/api";
+import MessageStaffActions from "./MessageStaffActions";
+import type { SuggestedAction } from "./MessageStaffActions";
 
 type Account = { accountNumber: string; name: string };
 type Suggestion = Account & { emailMatches: boolean; phoneMatches: boolean };
@@ -11,10 +13,12 @@ type MatchResponse = {
 };
 const buttonClass = "rounded-lg border border-outline-variant px-3 py-2 text-sm font-medium hover:bg-surface-container disabled:opacity-50";
 
-export default function MessageAccountLink({ messageId, onChange, disabled }: {
+export default function MessageAccountLink({ messageId, onChange, disabled, original, suggestion }: {
   messageId: string;
   onChange: () => void;
   disabled: boolean;
+  original: string;
+  suggestion: SuggestedAction | null;
 }) {
   const url = `/api/website-contact-messages/${messageId}/account`;
   const [match, setMatch] = useState<MatchResponse | null>(null);
@@ -116,6 +120,8 @@ export default function MessageAccountLink({ messageId, onChange, disabled }: {
             <button type="button" className={buttonClass} disabled={pending || disabled} onClick={() => void save(null)}>Remove link</button>
           </div>
           <p className="text-xs text-on-surface-variant">Removing the link clears AI replies and answers for this account.</p>
+          <MessageStaffActions key={account.accountNumber} messageId={messageId} accountNumber={account.accountNumber}
+            original={original} suggestion={suggestion} disabled={disabled || pending} onApplied={onChange} />
         </>
       ) : (
         <>

@@ -7,6 +7,7 @@ import { validWebsiteMessageId } from "./websiteMessageConversation.js";
 import type { SavedAnswer } from "./websiteMessageConversation.js";
 import { isAccountTool } from "./websiteMessageAiAccount.js";
 import type { AccountTool } from "./websiteMessageAiAccount.js";
+import { isWebsiteStaffTool } from "./websiteMessageStaffActions.js";
 
 type Lane = "routine" | "service";
 type AiJob = { message_id: string; run_id: string; lookup_tools: AccountTool[]; attempts: number };
@@ -22,11 +23,11 @@ class WorkerError extends Error {
 
 type AiOutput =
   | { status: "question"; question: StaffQuestion }
-  | { status: "draft"; draft: string; subject: string }
+  | { status: "draft"; draft: string; subject: string; fallback?: boolean; suggestedTool?: "update_customer_email" | "create_service_ticket" }
   | { status: "review"; reason: string };
 type WorkerOutput = AiOutput | { status: "route_service"; lookups: AccountTool[]; requiresLiveOutage: boolean };
 type State =
-  | Exclude<AiOutput, { status: "question" }>
+  | (Exclude<AiOutput, { status: "question" }> & { lane?: Lane })
   | { status: "question"; question: StaffQuestion & { id: string } }
   | { status: "queued" | "working"; lane?: Lane }
   | { status: "failed"; error?: Failure }
@@ -79,7 +80,9 @@ function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<Work
         }
         if (result.status === "draft" && result.draft.trim() && result.draft.length <= 10000 &&
             typeof result.subject === "string" && result.subject.trim() && result.subject.length <= 100 &&
-            !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(result.subject)) {
+            !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(result.subject) &&
+            (result.fallback === undefined || typeof result.fallback === "boolean") &&
+            (result.suggestedTool === undefined || isWebsiteStaffTool(result.suggestedTool))) {
           return resolve(result);
         }
         if (result.status === "review" && typeof result.reason === "string") {
@@ -121,7 +124,7 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
     } else {
       state = result.status === "question"
         ? { status: "question", question: { id: runId, ...result.question } }
-        : result;
+        : { ...result, lane };
     }
   } catch (failure) {
     const error = failure instanceof WorkerError ? failure.code : "worker_failed";
@@ -254,9 +257,10 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
   const { messageId } = req.params;
   if (!validWebsiteMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
   if (!aiEnabled()) return res.json({ status: "disabled" });
-  const { questionId, answer, retry } = req.body ?? {};
+  const { questionId, answer, retry, saveGuidance } = req.body ?? {};
   if ((questionId !== undefined && typeof questionId !== "string") ||
       (questionId === undefined && answer !== undefined) ||
+      (saveGuidance !== undefined && (typeof saveGuidance !== "boolean" || questionId === undefined)) ||
       (retry !== undefined && (retry !== true || questionId !== undefined))) {
     return res.status(400).json({ error: "Invalid AI request." });
   }
@@ -301,9 +305,24 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
         await client.query("ROLLBACK");
         return res.status(400).json({ error: "Enter an answer in the requested format." });
       }
+      if (saveGuidance === true) {
+        const question = state.question.question;
+        const privateDetail = /[^\s@]+@[^\s@]+|(?:\d[ ().-]*){7}|\b(?:account|ticket|receipt)\s*(?:number|#)\s*\d/i;
+        if (state.question.type !== "text" || typeof value !== "string" ||
+            privateDetail.test(question) || privateDetail.test(value)) {
+          await client.query("ROLLBACK");
+          return res.status(400).json({ error: "Reusable guidance must be a text answer without customer contact details or identifiers." });
+        }
+        await client.query(
+          `INSERT INTO public.website_ai_support_guidance (question_id, question, answer, approved_by)
+           VALUES ($1, $2, $3, $4) ON CONFLICT (question_id) DO NOTHING`,
+          [state.question.id, question, value, req.session.employee!.employeeId],
+        );
+      }
       answers.push({
         ...state.question, answer: value, date: new Date().toISOString(),
         questionDate: saved.rows[0].state_changed_at?.toISOString() ?? null,
+        sharedGuidance: saveGuidance === true,
         employeeId: String(req.session.employee!.employeeId),
       });
     } else if (state && !(retry === true && (state.status === "failed" || state.status === "review"))) {

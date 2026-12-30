@@ -8,14 +8,16 @@ export type SavedAnswer = {
   questionDate?: string | null;
   answer: boolean | string;
   date: string;
+  sharedGuidance?: boolean;
 };
 
 type Event = {
   id: string;
-  kind: "ai_question" | "staff_answer" | "ai_draft" | "staff_reply";
+  kind: "ai_question" | "staff_answer" | "ai_draft" | "staff_reply" | "staff_action";
   text: string;
   subject?: string | null;
   date: string | null;
+  sharedGuidance?: boolean;
 };
 
 export function validWebsiteMessageId(id: unknown): id is string {
@@ -40,9 +42,11 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
       draft_subject: string | null;
       draft_date: Date | null;
       replies: { id: string; text: string; date: string; subject: string }[];
+      actions: { id: string; text: string; date: string }[];
     }>(
       `SELECT m.submitted_at, ai.answers, ai.state->>'draft' AS draft,
-              ai.state->>'subject' AS draft_subject, ai.state_changed_at AS draft_date, replies.items AS replies
+              ai.state->>'subject' AS draft_subject, ai.state_changed_at AS draft_date,
+              replies.items AS replies, actions.items AS actions
        FROM public.website_contact_messages m
        LEFT JOIN public.website_message_ai ai USING (message_id)
        CROSS JOIN LATERAL (
@@ -50,7 +54,12 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
                                    ORDER BY sent_at, request_id), '[]'::jsonb) AS items
          FROM public.website_message_replies
          WHERE message_id = m.message_id AND sent_at IS NOT NULL
-       ) replies WHERE m.message_id = $1`,
+       ) replies
+       CROSS JOIN LATERAL (
+         SELECT coalesce(jsonb_agg(jsonb_build_object('id', request_id, 'text', summary, 'date', created_at)
+                                   ORDER BY created_at, request_id), '[]'::jsonb) AS items
+         FROM public.website_message_staff_actions WHERE message_id = m.message_id
+       ) actions WHERE m.message_id = $1`,
       [messageId],
     );
     const row = result.rows[0];
@@ -68,7 +77,7 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
       add({ id: `question-${answer.id}`, kind: "ai_question", text: answer.question, date: answer.questionDate ?? null }, lastAnswer);
       add({ id: `answer-${answer.id}`, kind: "staff_answer",
         text: typeof answer.answer === "boolean" ? (answer.answer ? "Yes" : "No") : answer.answer,
-        date: answer.date }, lastAnswer);
+        date: answer.date, sharedGuidance: answer.sharedGuidance }, lastAnswer);
     }
     if (row.draft) {
       add({ id: "draft", kind: "ai_draft", text: row.draft, subject: row.draft_subject,
@@ -76,6 +85,9 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
     }
     for (const reply of row.replies) {
       add({ ...reply, id: `reply-${reply.id}`, kind: "staff_reply" }, lastAnswer);
+    }
+    for (const action of row.actions) {
+      add({ ...action, id: `action-${action.id}`, kind: "staff_action" }, lastAnswer);
     }
     ordered.sort((left, right) => left.time - right.time);
     return res.json({ events: ordered.map(({ event }) => event) });
@@ -97,10 +109,12 @@ export async function getWebsiteMessageAiContext(req: Request, res: Response) {
       message: { first_name: string; body: string; submitted_at: string };
       answers: SavedAnswer[];
       replies: { date: string; body: string }[];
+      guidance: { question: string; answer: string; date: string }[];
+      actions: { text: string; date: string }[];
     }>(
       `SELECT jsonb_build_object('first_name', left(m.first_name, 120), 'body', left(m.message, 8000),
                                  'submitted_at', m.submitted_at) AS message, ai.answers,
-              replies.items AS replies
+              replies.items AS replies, guidance.items AS guidance, actions.items AS actions
        FROM public.website_message_ai ai
        JOIN public.website_contact_messages m USING (message_id)
        CROSS JOIN LATERAL (
@@ -112,6 +126,27 @@ export async function getWebsiteMessageAiContext(req: Request, res: Response) {
            ORDER BY sent_at DESC, request_id DESC LIMIT 4
          ) recent
        ) replies
+       CROSS JOIN LATERAL (
+         SELECT coalesce(jsonb_agg(jsonb_build_object('question', question, 'answer', answer, 'date', approved_at)
+                                   ORDER BY rank DESC, approved_at DESC), '[]'::jsonb) AS items
+         FROM (
+           SELECT g.question, g.answer, g.approved_at, ts_rank(g.searchable, terms.query) AS rank
+           FROM public.website_ai_support_guidance g
+           CROSS JOIN LATERAL (
+             SELECT to_tsquery('simple', string_agg(quote_literal(word), ' | ')) AS query
+             FROM unnest(tsvector_to_array(to_tsvector('english', left(m.message, 8000)))) AS words(word)
+             WHERE length(word) >= 3
+           ) terms
+           WHERE g.searchable @@ terms.query
+           ORDER BY rank DESC, g.approved_at DESC LIMIT 3
+         ) matched
+       ) guidance
+       CROSS JOIN LATERAL (
+         SELECT coalesce(jsonb_agg(jsonb_build_object('text', summary, 'date', created_at)
+                                   ORDER BY created_at DESC), '[]'::jsonb) AS items
+         FROM public.website_message_staff_actions
+         WHERE message_id = m.message_id AND customer_id = m.ai_customer_id
+       ) actions
        WHERE ai.message_id = $1 AND ai.run_id = $2 AND ai.state->>'status' = 'working'
          AND ai.run_until > now() AND m.status IN ('new', 'follow_up')`,
       [messageId, runId],
@@ -119,7 +154,7 @@ export async function getWebsiteMessageAiContext(req: Request, res: Response) {
     const row = result.rows[0];
     if (!row) return res.sendStatus(404);
     const history = row.answers.map(({ type, question, answer, date }) => ({ type, question, answer, date }));
-    return res.json({ message: row.message, replies: row.replies, history });
+    return res.json({ message: row.message, replies: row.replies, history, guidance: row.guidance, actions: row.actions });
   } catch {
     console.error("Could not load website message context", messageId);
     return res.sendStatus(500);

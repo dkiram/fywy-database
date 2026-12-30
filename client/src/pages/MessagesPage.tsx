@@ -4,6 +4,7 @@ import { apiFetch } from "../lib/api";
 import MessageAiCard from "./MessageAiCard";
 import MessageConversation from "./MessageConversation";
 import MessageAccountLink from "./MessageAccountLink";
+import type { SuggestedAction } from "./MessageStaffActions";
 
 const statusLabels = {
   new: "New",
@@ -68,6 +69,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
   const replyRequest = useRef<string | null>(null);
   const replyFromAi = useRef(false);
   const [accountRevision, setAccountRevision] = useState(0);
+  const [suggestedAction, setSuggestedAction] = useState<SuggestedAction | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
   const refreshHistory = useCallback(() => setHistoryRevision(value => value + 1), []);
   const busy = saving || sending;
@@ -191,6 +193,8 @@ function MessageDialog({ message, onClose, onStatusChange }: {
               <MessageAccountLink
                 messageId={message.message_id}
                 disabled={busy}
+                original={message.message}
+                suggestion={suggestedAction}
                 onChange={() => {
                   if (replyFromAi.current) {
                     setReply("");
@@ -199,6 +203,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
                     replyFromAi.current = false;
                   }
                   setAccountRevision(value => value + 1);
+                  setSuggestedAction(null);
                   refreshHistory();
                 }}
               />
@@ -206,6 +211,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
                 key={accountRevision}
                 messageId={message.message_id}
                 onHistoryChange={refreshHistory}
+                onSuggestion={setSuggestedAction}
                 canUseDraft={!busy && !reply.trim()}
                 onUseDraft={message.email ? (draft, proposedSubject) => {
                   setReply(draft);

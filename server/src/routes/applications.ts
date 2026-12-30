@@ -7,6 +7,7 @@ import { pool } from "../db.js";
 import { advanceWebsiteMessageAi, getWebsiteMessageAi } from "./websiteMessageAi.js";
 import { getWebsiteMessageHistory } from "./websiteMessageConversation.js";
 import { getWebsiteMessageAccount, setWebsiteMessageAccount } from "./websiteMessageAiAccount.js";
+import { applyWebsiteMessageStaffAction } from "./websiteMessageStaffActions.js";
 import { replyToWebsiteMessage } from "./websiteMessageReplies.js";
 import { lockWebsiteReference, matchWebsiteReference } from "./websiteIntake.js";
 import { normalizeExactCustomerName } from "../huawei/matchOntCustomers.js";
@@ -525,6 +526,13 @@ applicationsRouter.put(
   requireAuth,
   requireApplicationDecisionRole,
   setWebsiteMessageAccount,
+);
+
+applicationsRouter.post(
+  "/website-contact-messages/:messageId/actions",
+  requireAuth,
+  requireApplicationDecisionRole,
+  applyWebsiteMessageStaffAction,
 );
 
 applicationsRouter.get(

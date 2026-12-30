@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "../lib/api";
+import type { StaffTool, SuggestedAction } from "./MessageStaffActions";
 
 type Question = { id: string; type: "yes_no" | "text"; question: string };
 type AiState =
   | { status: "question"; question: Question }
-  | { status: "draft"; draft: string; subject?: string }
-  | { status: "review"; reason: string }
+  | { status: "draft"; draft: string; subject?: string; suggestedTool?: StaffTool; lane?: "routine" | "service"; fallback?: boolean }
+  | { status: "review"; reason: string; lane?: "routine" | "service" }
   | { status: "queued" | "working"; lane?: "routine" | "service" }
   | { status: "failed"; error?: string }
   | { status: "idle" | "disabled" };
@@ -26,9 +27,10 @@ const failureText: Partial<Record<string, string>> = {
 function StaffQuestionCard({ question, pending, onAnswer }: {
   question: Question;
   pending: boolean;
-  onAnswer: (answer: boolean | string) => void;
+  onAnswer: (answer: boolean | string, saveGuidance?: boolean) => void;
 }) {
   const [text, setText] = useState("");
+  const [saveGuidance, setSaveGuidance] = useState(false);
   const labelId = `ai-question-${question.id}`;
 
   if (question.type === "yes_no") {
@@ -48,7 +50,7 @@ function StaffQuestionCard({ question, pending, onAnswer }: {
       className="space-y-3"
       onSubmit={event => {
         event.preventDefault();
-        if (text.trim()) onAnswer(text.trim());
+        if (text.trim()) onAnswer(text.trim(), saveGuidance);
       }}
     >
       <label htmlFor={labelId} className="block whitespace-pre-wrap break-words text-sm">{question.question}</label>
@@ -62,16 +64,21 @@ function StaffQuestionCard({ question, pending, onAnswer }: {
         onChange={event => setText(event.target.value)}
         className="w-full resize-y rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm"
       />
+      <label className="flex items-start gap-2 text-sm text-on-surface-variant">
+        <input type="checkbox" checked={saveGuidance} disabled={pending} onChange={event => setSaveGuidance(event.target.checked)} />
+        Save as reusable guidance for other customers. Include only general instructions.
+      </label>
       <button type="submit" disabled={pending || !text.trim()} className={primaryButton}>Submit answer</button>
     </form>
   );
 }
 
-export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHistoryChange }: {
+export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHistoryChange, onSuggestion }: {
   messageId: string;
   canUseDraft: boolean;
   onUseDraft?: (draft: string, subject?: string) => void;
   onHistoryChange: () => void;
+  onSuggestion: (suggestion: SuggestedAction | null) => void;
 }) {
   const url = `/api/website-contact-messages/${messageId}/ai`;
   const [state, setState] = useState<AiState>({ status: "idle" });
@@ -96,7 +103,10 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
         if (!response.ok) throw new Error(data.error || "Could not load the AI assistant.");
         if (controller.signal.aborted) return;
         setState(data);
-        if (data.status === "draft") onHistoryChange();
+        if (data.status === "draft") {
+          onHistoryChange();
+          onSuggestion(data.suggestedTool ? { tool: data.suggestedTool, subject: data.subject } : null);
+        }
         if (!start && (data.status === "working" || data.status === "queued")) {
           timer = setTimeout(() => void load(false), 2500);
         }
@@ -113,7 +123,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
       controller.abort();
       clearTimeout(timer);
     };
-  }, [url, state.status, attempt, onHistoryChange]);
+  }, [url, state.status, attempt, onHistoryChange, onSuggestion]);
 
   async function submit(body: object) {
     if (pending) return;
@@ -134,6 +144,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
         throw new Error(data.error || "Could not continue with the AI assistant.");
       }
       setState(data);
+      onSuggestion(data.status === "draft" && data.suggestedTool ? { tool: data.suggestedTool, subject: data.subject } : null);
       onHistoryChange();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not continue with the AI assistant.");
@@ -158,7 +169,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
           key={question.id}
           question={question}
           pending={pending}
-          onAnswer={answer => void submit({ questionId: question.id, answer })}
+          onAnswer={(answer, saveGuidance) => void submit({ questionId: question.id, answer, saveGuidance })}
         />
       )}
       {pending && <p role="status" className="text-sm text-on-surface-variant">{question ? "Submitting answer…" : "Retrying…"}</p>}
@@ -179,7 +190,14 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
         </>
       )}
       {state.status === "draft" && (
-        <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft, state.subject)} className={primaryButton}>Use draft</button>
+        <>
+          {state.lane === "service" && (
+            <p className="text-sm text-on-surface-variant">
+              {state.fallback ? "Troubleshooting draft. Inkling couldn’t finish this reply." : "Reviewed with Inkling."}
+            </p>
+          )}
+          <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft, state.subject)} className={primaryButton}>Use draft</button>
+        </>
       )}
       {error && <p role="alert" className="text-sm text-error">{error}</p>}
       {state.status === "failed" && (
