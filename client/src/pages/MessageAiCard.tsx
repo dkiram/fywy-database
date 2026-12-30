@@ -4,13 +4,24 @@ import { apiFetch } from "../lib/api";
 type Question = { id: string; type: "yes_no" | "text"; question: string };
 type AiState =
   | { status: "question"; question: Question }
-  | { status: "draft"; draft: string }
+  | { status: "draft"; draft: string; subject?: string }
   | { status: "review"; reason: string }
   | { status: "queued" | "working"; lane?: "routine" | "service" }
-  | { status: "idle" | "disabled" | "failed" };
+  | { status: "failed"; error?: string }
+  | { status: "idle" | "disabled" };
 
 const primaryButton = "rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50";
 const outlinedButton = "rounded-lg border border-outline-variant px-4 py-2 text-sm font-medium hover:bg-surface-container disabled:opacity-50";
+const failureText: Partial<Record<string, string>> = {
+  model_timeout: "Ollama took too long to respond. You can retry or write the reply yourself.",
+  worker_timeout: "The assistant ran out of time. You can retry or write the reply yourself.",
+  model_unavailable: "The assistant couldn’t reach the model. Try again in a moment.",
+  model_rejected: "Ollama rejected the request. Check that the configured model is available.",
+  context_unavailable: "The assistant couldn’t load this message. Reopen it and try again.",
+  output_limit: "The model ran out of space before finishing its reply.",
+  invalid_output: "The model’s reply couldn’t be used. You can try a new draft.",
+  worker_failed: "The message assistant stopped before finishing the reply.",
+};
 
 function StaffQuestionCard({ question, pending, onAnswer }: {
   question: Question;
@@ -59,7 +70,7 @@ function StaffQuestionCard({ question, pending, onAnswer }: {
 export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHistoryChange }: {
   messageId: string;
   canUseDraft: boolean;
-  onUseDraft?: (draft: string) => void;
+  onUseDraft?: (draft: string, subject?: string) => void;
   onHistoryChange: () => void;
 }) {
   const url = `/api/website-contact-messages/${messageId}/ai`;
@@ -168,12 +179,14 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
         </>
       )}
       {state.status === "draft" && (
-        <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft)} className={primaryButton}>Use draft</button>
+        <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft, state.subject)} className={primaryButton}>Use draft</button>
       )}
       {error && <p role="alert" className="text-sm text-error">{error}</p>}
       {state.status === "failed" && (
         <>
-          <p role="status" className="text-sm text-on-surface-variant">The AI couldn’t finish this step.</p>
+          <p role="status" className="text-sm text-on-surface-variant">
+            {state.error ? failureText[state.error] ?? "The assistant couldn’t complete this step." : "The previous run ended without reporting a reason. Retry to try again."}
+          </p>
           <button type="button" disabled={pending} onClick={() => void submit({ retry: true })} className={outlinedButton}>Retry</button>
         </>
       )}

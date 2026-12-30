@@ -3,16 +3,21 @@ import { pool } from "../db.js";
 import { isEmail, sendAutomatedEmail } from "../email/gmailClient.js";
 
 const maxReplyLength = 10000;
+const defaultSubject = "Thanks for reaching out to Fywy Wireless";
 
 export async function replyToWebsiteMessage(req: Request, res: Response) {
   const { messageId } = req.params;
-  const { requestId, text } = req.body ?? {};
+  const { requestId, subject, text } = req.body ?? {};
   const body = typeof text === "string" ? text.trim() : "";
+  const title = subject === undefined ? defaultSubject : typeof subject === "string" ? subject.trim() : "";
   if (typeof messageId !== "string" || !/^[1-9]\d{0,17}$/.test(messageId) ||
       typeof requestId !== "string" ||
       !/^[0-9a-f]{32}$/.test(requestId) ||
       !body || body.length > maxReplyLength || body.includes("\0")) {
     return res.status(400).json({ error: "Enter a reply of up to 10,000 characters." });
+  }
+  if (!title || title.length > 100 || (typeof subject === "string" && /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(subject))) {
+    return res.status(400).json({ error: "Enter a subject of up to 100 characters on one line." });
   }
 
   const employeeId = req.session.employee!.employeeId;
@@ -30,9 +35,9 @@ export async function replyToWebsiteMessage(req: Request, res: Response) {
     }
 
     const reserved = await pool.query(
-      `INSERT INTO public.website_message_replies (request_id, message_id, employee_id, recipient_email, body)
-       VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING request_id`,
-      [requestId, messageId, employeeId, recipient, body],
+      `INSERT INTO public.website_message_replies (request_id, message_id, employee_id, recipient_email, body, subject)
+       VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING request_id`,
+      [requestId, messageId, employeeId, recipient, body, title],
     );
 
     if (!reserved.rowCount) {
@@ -40,8 +45,9 @@ export async function replyToWebsiteMessage(req: Request, res: Response) {
         `SELECT m.status, r.sent_at FROM public.website_message_replies r
          JOIN public.website_contact_messages m USING (message_id)
          WHERE r.request_id = $1 AND r.message_id = $2 AND r.employee_id = $3 AND r.body = $4
+           AND ($5::text IS NULL OR r.subject = $5)
            AND r.sent_at IS NOT NULL`,
-        [requestId, messageId, employeeId, body],
+        [requestId, messageId, employeeId, body, subject === undefined ? null : title],
       );
       if (sent.rowCount) return res.json(sent.rows[0]);
       return res.status(409).json({
@@ -53,7 +59,7 @@ export async function replyToWebsiteMessage(req: Request, res: Response) {
     try {
       ({ providerMessageId } = await sendAutomatedEmail({
         recipientEmail: recipient,
-        subject: "Reply to your FYWY Cable website message",
+        subject: title,
         messageIdKey: `website-reply-${requestId}`,
         plainText: body,
       }, "support"));

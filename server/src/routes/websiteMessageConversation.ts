@@ -14,6 +14,7 @@ type Event = {
   id: string;
   kind: "ai_question" | "staff_answer" | "ai_draft" | "staff_reply";
   text: string;
+  subject?: string | null;
   date: string | null;
 };
 
@@ -36,15 +37,16 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
       submitted_at: Date;
       answers: SavedAnswer[] | null;
       draft: string | null;
+      draft_subject: string | null;
       draft_date: Date | null;
-      replies: { id: string; text: string; date: string }[];
+      replies: { id: string; text: string; date: string; subject: string }[];
     }>(
       `SELECT m.submitted_at, ai.answers, ai.state->>'draft' AS draft,
-              ai.state_changed_at AS draft_date, replies.items AS replies
+              ai.state->>'subject' AS draft_subject, ai.state_changed_at AS draft_date, replies.items AS replies
        FROM public.website_contact_messages m
        LEFT JOIN public.website_message_ai ai USING (message_id)
        CROSS JOIN LATERAL (
-         SELECT coalesce(jsonb_agg(jsonb_build_object('id', request_id, 'text', body, 'date', sent_at)
+         SELECT coalesce(jsonb_agg(jsonb_build_object('id', request_id, 'text', body, 'date', sent_at, 'subject', subject)
                                    ORDER BY sent_at, request_id), '[]'::jsonb) AS items
          FROM public.website_message_replies
          WHERE message_id = m.message_id AND sent_at IS NOT NULL
@@ -69,7 +71,8 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
         date: answer.date }, lastAnswer);
     }
     if (row.draft) {
-      add({ id: "draft", kind: "ai_draft", text: row.draft, date: row.draft_date?.toISOString() ?? null }, lastAnswer);
+      add({ id: "draft", kind: "ai_draft", text: row.draft, subject: row.draft_subject,
+        date: row.draft_date?.toISOString() ?? null }, lastAnswer);
     }
     for (const reply of row.replies) {
       add({ ...reply, id: `reply-${reply.id}`, kind: "staff_reply" }, lastAnswer);

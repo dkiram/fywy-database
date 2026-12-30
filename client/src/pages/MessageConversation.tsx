@@ -13,6 +13,7 @@ type Turn = {
   id: string;
   kind: keyof typeof labels;
   text: string;
+  subject?: string | null;
   date: string | null;
 };
 
@@ -64,6 +65,7 @@ export default function MessageConversation({ messageId, original, submittedAt, 
               <p className="text-xs font-semibold text-on-surface-variant">{labels[turn.kind]}</p>
               {turn.date && <time dateTime={turn.date} className="text-xs text-on-surface-variant">{formatDate(turn.date)}</time>}
             </div>
+            {turn.subject && <p className="mb-1 break-words text-sm font-semibold">{turn.subject}</p>}
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{turn.text}</p>
           </li>
         ))}

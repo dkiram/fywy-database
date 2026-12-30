@@ -22,6 +22,6 @@ Apply `094_add_website_message_ai_queue.sql` for live routing and account lookup
 
 Opening a New or Follow up message also queues it if it has not been handled. Staff can answer questions or confirm a customer account in the dialog. An account link lets the assistant read the posted balance, recorded service status, recent payments, receipt status and service tickets for that account. Verify ownership before linking. Removing the link clears the provisional AI conversation for the previous account. Emails sent from the dialog stay in the history.
 
-When a reply address is present, staff can copy the draft into the existing email editor, edit it, and send it from there.
+Apply `095_add_website_reply_subject.sql` to store the subject of each email. When a reply address is present, staff can copy Jolyne’s subject and draft into the existing email editor, edit them, and send from there. Subjects appear in the conversation history.
 
 The conversation shows the website submission, answered AI questions, staff answers, the AI draft, and emails sent through the message dialog. The Python worker reads the message, up to four sent replies, and staff answers through a read-only loopback API. The API accepts the credential for the active run on that message and does not provide database credentials to the worker or model.

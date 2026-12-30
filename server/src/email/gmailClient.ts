@@ -52,7 +52,7 @@ function requireGmailConfig(sender: GmailSender): GmailConfig {
   if (sender === "support") {
     // The receipt alias already uses this licensed mailbox's OAuth credentials.
     config.senderAddress = "spc@fywycable.com";
-    config.senderName = "FYWY Cable";
+    config.senderName = "Fywy Wireless";
   }
 
   if (!config.clientId || !config.clientSecret || !config.refreshToken) {
@@ -104,7 +104,7 @@ function buildMimeMessage(config: GmailConfig, email: AutomatedEmail, automated:
   const headers = [
     `From: ${config.senderName.replace(/[\r\n]/g, " ")} <${config.senderAddress}>`,
     `To: ${email.recipientEmail}`,
-    `Subject: ${email.subject}`,
+    `Subject: ${encodeSubject(email.subject)}`,
     `Message-ID: <${safeMessageId}@fywycable.com>`,
     "MIME-Version: 1.0",
   ];
@@ -185,4 +185,19 @@ function encodeBase64Buffer(value: Buffer) {
 
 function encodeBase64Body(value: string) {
   return encodeBase64Buffer(Buffer.from(value, "utf8"));
+}
+
+function encodeSubject(subject: string) {
+  if (/^[\x20-\x7e]*$/.test(subject)) return subject;
+  const words: string[] = [];
+  let chunk = "";
+  for (const char of subject) {
+    if (Buffer.byteLength(chunk + char) > 42) {
+      words.push(Buffer.from(chunk).toString("base64"));
+      chunk = "";
+    }
+    chunk += char;
+  }
+  if (chunk) words.push(Buffer.from(chunk).toString("base64"));
+  return words.map(word => `=?UTF-8?B?${word}?=`).join("\r\n ");
 }

@@ -11,16 +11,26 @@ import type { AccountTool } from "./websiteMessageAiAccount.js";
 type Lane = "routine" | "service";
 type AiJob = { message_id: string; run_id: string; lookup_tools: AccountTool[]; attempts: number };
 type StaffQuestion = { type: "yes_no" | "text"; question: string };
+const workerFailures = ["context_unavailable", "model_timeout", "model_unavailable", "model_rejected",
+  "output_limit", "invalid_output", "worker_timeout", "worker_failed"] as const;
+type Failure = typeof workerFailures[number];
+class WorkerError extends Error {
+  constructor(readonly code: Failure) {
+    super(code);
+  }
+}
+
 type AiOutput =
   | { status: "question"; question: StaffQuestion }
-  | { status: "draft"; draft: string }
+  | { status: "draft"; draft: string; subject: string }
   | { status: "review"; reason: string };
 type WorkerOutput = AiOutput | { status: "route_service"; lookups: AccountTool[]; requiresLiveOutage: boolean };
 type State =
   | Exclude<AiOutput, { status: "question" }>
   | { status: "question"; question: StaffQuestion & { id: string } }
   | { status: "queued" | "working"; lane?: Lane }
-  | { status: "failed" | "idle" | "disabled" };
+  | { status: "failed"; error?: Failure }
+  | { status: "idle" | "disabled" };
 type SavedState = {
   state: State;
   answers: (SavedAnswer & { employeeId: string })[];
@@ -33,7 +43,7 @@ const eligible = (status: string) => status === "new" || status === "follow_up";
 const effectiveState = `
   CASE WHEN state->>'status' = 'working' AND run_until <= now()
        THEN CASE WHEN attempts < 2 THEN jsonb_build_object('status', 'queued', 'lane', worker_lane)
-                 ELSE '{"status":"failed"}'::jsonb END
+                 ELSE '{"status":"failed","error":"worker_timeout"}'::jsonb END
        ELSE state END AS state`;
 
 function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<WorkerOutput> {
@@ -48,13 +58,16 @@ function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<Work
         WEBSITE_MESSAGE_AI_SERVICE_MODEL: process.env.WEBSITE_MESSAGE_AI_SERVICE_MODEL,
       },
       encoding: "utf8",
-      timeout: lane === "service" ? 680_000 : 250_000,
+      timeout: lane === "service" ? 680_000 : 290_000,
       maxBuffer: 64_000,
       signal,
     }, (error, stdout) => {
-      if (error) return reject(error);
+      if (error) return reject(new WorkerError(error.killed && error.signal === "SIGTERM" ? "worker_timeout" : "worker_failed"));
       try {
-        const result = JSON.parse(stdout) as WorkerOutput;
+        const result = JSON.parse(stdout) as WorkerOutput | { status: "error"; error: Failure };
+        if (result.status === "error") {
+          return reject(new WorkerError(workerFailures.includes(result.error) ? result.error : "invalid_output"));
+        }
         if (lane === "routine" && result.status === "route_service" && Array.isArray(result.lookups)
             && result.lookups.length <= 4 && result.lookups.every(isAccountTool)
             && typeof result.requiresLiveOutage === "boolean") {
@@ -64,18 +77,20 @@ function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<Work
             && result.question.question.trim() && result.question.question.length <= 500) {
           return resolve(result);
         }
-        if (result.status === "draft" && result.draft.trim() && result.draft.length <= 10000) {
+        if (result.status === "draft" && result.draft.trim() && result.draft.length <= 10000 &&
+            typeof result.subject === "string" && result.subject.trim() && result.subject.length <= 100 &&
+            !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(result.subject)) {
           return resolve(result);
         }
         if (result.status === "review" && typeof result.reason === "string") {
           return resolve({ ...result, reason: result.reason.slice(0, 500) });
         }
-        reject(new Error("Invalid website message AI result."));
-      } catch (failure) {
-        reject(failure);
+        reject(new WorkerError("invalid_output"));
+      } catch {
+        reject(new WorkerError("invalid_output"));
       }
     });
-    child.stdin?.on("error", reject);
+    child.stdin?.on("error", () => reject(new WorkerError("worker_failed")));
     child.stdin?.end(JSON.stringify(input));
   });
 }
@@ -84,6 +99,7 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
   const { message_id: messageId, run_id: runId } = job;
   let state: State;
   let retryDelay = 0;
+  const started = Date.now();
   try {
     const result = await runPython({
       context_url: `http://127.0.0.1:${port}/internal/website-message-ai/${messageId}`,
@@ -107,13 +123,17 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
         ? { status: "question", question: { id: runId, ...result.question } }
         : result;
     }
-  } catch {
-    if (!signal.aborted) console.error("Website message AI could not complete", messageId);
-    if (signal.aborted || job.attempts < 2) {
+  } catch (failure) {
+    const error = failure instanceof WorkerError ? failure.code : "worker_failed";
+    const retryable = error !== "model_rejected" && error !== "output_limit" && error !== "invalid_output";
+    if (!signal.aborted) {
+      console.error("Website message AI could not complete", { messageId, lane, error, elapsedMs: Date.now() - started });
+    }
+    if (signal.aborted || (retryable && job.attempts < 2)) {
       state = { status: "queued", lane };
       retryDelay = signal.aborted ? 0 : 20;
     } else {
-      state = { status: "failed" };
+      state = { status: "failed", error };
     }
   }
   await pool.query(
@@ -172,7 +192,7 @@ async function claimJob(lane: Lane): Promise<AiJob | undefined> {
            run_until = now() + ($3::int * interval '1 second'), attempts = ai.attempts + 1
        FROM candidate WHERE ai.message_id = candidate.message_id
        RETURNING ai.message_id, ai.run_id, ai.lookup_tools, ai.attempts`,
-      [lane, randomUUID(), lane === "service" ? 700 : 270],
+      [lane, randomUUID(), lane === "service" ? 700 : 310],
     );
     await client.query("COMMIT");
     return claimed.rows[0];

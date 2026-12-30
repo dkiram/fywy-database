@@ -376,6 +376,12 @@ class OllamaIncompleteReply(RuntimeError):
     """Ollama reached its output limit before returning a complete result."""
 
 
+class OllamaHttpError(RuntimeError):
+    def __init__(self, status, details):
+        self.status = status
+        super().__init__(f"Ollama returned HTTP {status}: {details}")
+
+
 def call_ollama(model, incoming, sources, *, task_prompt="", repair_placeholder=False,
                 timeout=180, system_instructions=SYSTEM_PROMPT,
                 response_format=RESPONSE_FORMAT, extra_data=None,
@@ -428,7 +434,7 @@ def ollama_response(payload, *, timeout, base_url="http://127.0.0.1:11434"):
             return json.load(response)
     except HTTPError as error:
         details = error.read(2000).decode(errors="replace")
-        raise RuntimeError(f"Ollama returned HTTP {error.code}: {details}") from error
+        raise OllamaHttpError(error.code, details) from error
 
 
 def review(reason, category="other"):

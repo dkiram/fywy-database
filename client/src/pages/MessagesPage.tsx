@@ -24,6 +24,7 @@ const statusStyles = {
 type MessageStatus = keyof typeof statusLabels;
 
 const messageStatuses = Object.keys(statusLabels) as MessageStatus[];
+const defaultSubject = "Thanks for reaching out to Fywy Wireless";
 
 const submittedAt = new Intl.DateTimeFormat("en-JM", {
   dateStyle: "medium",
@@ -61,6 +62,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [reply, setReply] = useState("");
+  const [subject, setSubject] = useState(defaultSubject);
   const [sending, setSending] = useState(false);
   const [replyFeedback, setReplyFeedback] = useState<{ sent: boolean; text: string } | null>(null);
   const replyRequest = useRef<string | null>(null);
@@ -99,7 +101,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
 
   async function sendReply(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !reply.trim()) return;
+    if (busy || !reply.trim() || !subject.trim()) return;
     const requestId = replyRequest.current ?? Array.from(
       crypto.getRandomValues(new Uint8Array(16)),
       (byte) => byte.toString(16).padStart(2, "0"),
@@ -111,13 +113,14 @@ function MessageDialog({ message, onClose, onStatusChange }: {
       const response = await apiFetch(`/api/website-contact-messages/${message.message_id}/replies`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId, text: reply }),
+        body: JSON.stringify({ requestId, subject, text: reply }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not send the reply.");
       onStatusChange(data.status);
       setStatus(data.status);
       setReply("");
+      setSubject(defaultSubject);
       replyRequest.current = null;
       replyFromAi.current = false;
       setReplyFeedback({ sent: true, text: "Email sent." });
@@ -191,6 +194,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
                 onChange={() => {
                   if (replyFromAi.current) {
                     setReply("");
+                    setSubject(defaultSubject);
                     replyRequest.current = null;
                     replyFromAi.current = false;
                   }
@@ -203,8 +207,9 @@ function MessageDialog({ message, onClose, onStatusChange }: {
                 messageId={message.message_id}
                 onHistoryChange={refreshHistory}
                 canUseDraft={!busy && !reply.trim()}
-                onUseDraft={message.email ? draft => {
+                onUseDraft={message.email ? (draft, proposedSubject) => {
                   setReply(draft);
+                  setSubject(proposedSubject || defaultSubject);
                   replyFromAi.current = true;
                   replyRequest.current = null;
                   setReplyFeedback(null);
@@ -221,6 +226,21 @@ function MessageDialog({ message, onClose, onStatusChange }: {
             {message.email ? (
               <>
                 <p className="break-words text-sm text-on-surface-variant">To {message.email}</p>
+                <label className="block text-sm font-medium">
+                  Subject
+                  <input
+                    value={subject}
+                    onChange={event => {
+                      setSubject(event.target.value);
+                      replyRequest.current = null;
+                      setReplyFeedback(null);
+                    }}
+                    required
+                    maxLength={100}
+                    disabled={busy}
+                    className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm"
+                  />
+                </label>
                 <textarea
                   id="message-reply"
                   value={reply}
@@ -235,7 +255,7 @@ function MessageDialog({ message, onClose, onStatusChange }: {
                   disabled={busy}
                   className="w-full resize-y rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm"
                 />
-                <button type="submit" disabled={busy || !reply.trim()} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50">
+                <button type="submit" disabled={busy || !reply.trim() || !subject.trim()} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50">
                   {sending ? "Sending…" : "Send email"}
                 </button>
               </>
