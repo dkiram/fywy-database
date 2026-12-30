@@ -4,6 +4,45 @@ import { readWebsiteAiRunToken, validWebsiteMessageId } from "./websiteMessageCo
 
 const accountNumber = /^[1-9]\d{0,9}$/;
 
+type AccountMatchRow = { accountNumber: string; name: string; email: string | null; telephone: string | null };
+
+function phoneNumbers(value: string | null) {
+  return (value ?? "").split(/[,;/|]|\s+or\s+/i).map(part => {
+    const digits = part.replace(/\D/g, "");
+    return /^1\d{10}$/.test(digits) ? digits.slice(1) : digits;
+  }).filter(digits => digits.length >= 7);
+}
+
+function phonesMatch(sender: string[], customer: string[]) {
+  return sender.some(first => customer.some(second =>
+    first === second || (/^(876|658)\d{7}$/.test(first) && first.slice(3) === second)
+      || (/^(876|658)\d{7}$/.test(second) && second.slice(3) === first),
+  ));
+}
+
+function suggestAccounts(rows: AccountMatchRow[], email: string | null, telephone: string | null) {
+  const senderEmail = email?.trim().toLowerCase();
+  const senderPhone = rows.length > 1 ? phoneNumbers(telephone) : [];
+  const options = rows.map(row => ({
+    accountNumber: row.accountNumber,
+    name: row.name,
+    emailMatches: Boolean(senderEmail && senderEmail === row.email?.trim().toLowerCase()),
+    phoneMatches: senderPhone.length > 0 && phonesMatch(senderPhone, phoneNumbers(row.telephone)),
+  }));
+  const emails = options.filter(option => option.emailMatches);
+  const phones = options.filter(option => option.phoneMatches);
+  const both = emails.filter(option => option.phoneMatches);
+
+  // Conflicting contact matches need staff selection. Don't silently favor one.
+  if (emails.length && phones.length && !both.length) {
+    return options.filter(option => option.emailMatches || option.phoneMatches);
+  }
+  if (both.length) return both;
+  if (emails.length) return emails;
+  if (phones.length) return phones;
+  return options;
+}
+
 const readQueries = {
   account: `
     SELECT c.customer_id::text AS account_number, c.status AS recorded_service_status,
@@ -82,14 +121,46 @@ export async function getWebsiteMessageAccount(req: Request, res: Response) {
   const { messageId } = req.params;
   if (!validWebsiteMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
   try {
-    const result = await pool.query(
-      `SELECT c.customer_id::text AS "accountNumber", c.name FROM public.website_contact_messages m
+    const result = await pool.query<{
+      accountNumber: string | null;
+      name: string | null;
+      linked_id: string | null;
+      first_name: string;
+      last_name: string;
+      email: string | null;
+      telephone: string | null;
+    }>(
+      `SELECT c.customer_id::text AS "accountNumber", c.name, m.ai_customer_id::text AS linked_id,
+              m.first_name, m.last_name, m.email, m.telephone
+       FROM public.website_contact_messages m
        LEFT JOIN public.customers c ON c.customer_id = m.ai_customer_id AND NOT c.hidden_from_app
        WHERE m.message_id = $1`, [messageId],
     );
-    if (!result.rowCount) return res.status(404).json({ error: "Message not found." });
-    const account = result.rows[0];
-    return res.json({ account: account.accountNumber ? account : null });
+    const message = result.rows[0];
+    if (!message) return res.status(404).json({ error: "Message not found." });
+    if (message.accountNumber) {
+      return res.json({ account: { accountNumber: message.accountNumber, name: message.name },
+        previousAccount: message.linked_id, suggestions: [], hasMore: false });
+    }
+    const matches = await pool.query<AccountMatchRow>(
+      `WITH sender AS (
+         SELECT lower(trim(regexp_replace($1, '[[:space:]]+', ' ', 'g'))) AS first,
+                lower(trim(regexp_replace($2, '[[:space:]]+', ' ', 'g'))) AS last
+       )
+       SELECT c.customer_id::text AS "accountNumber", c.name, c.email, c.telephone
+       FROM public.customers c CROSS JOIN sender
+       CROSS JOIN LATERAL (SELECT lower(trim(regexp_replace(c.name, '[[:space:]]+', ' ', 'g'))) AS name) normalized
+       WHERE NOT c.hidden_from_app AND sender.first <> '' AND sender.last <> ''
+         AND (normalized.name = sender.first || ' ' || sender.last
+              OR (starts_with(normalized.name, sender.first || ' ')
+                  AND right(normalized.name, length(sender.last) + 1) = ' ' || sender.last
+                  AND length(normalized.name) > length(sender.first) + length(sender.last) + 1))
+       ORDER BY c.customer_id`,
+      [message.first_name, message.last_name],
+    );
+    const suggestions = suggestAccounts(matches.rows, message.email, message.telephone);
+    return res.json({ account: null, previousAccount: message.linked_id,
+      suggestions: suggestions.slice(0, 20), hasMore: suggestions.length > 20 });
   } catch {
     return res.status(500).json({ error: "Could not load the linked account." });
   }
