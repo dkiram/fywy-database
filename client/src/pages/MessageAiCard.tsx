@@ -5,9 +5,10 @@ import type { StaffTool, SuggestedAction } from "./MessageStaffActions";
 type Question = { id: string; type: "yes_no" | "text"; question: string };
 type AiState =
   | { status: "question"; question: Question }
-  | { status: "draft"; draft: string; subject?: string; suggestedTool?: StaffTool; lane?: "routine" | "service"; fallback?: boolean }
+  | { status: "draft"; draft: string; subject?: string; suggestedTool?: StaffTool; lane?: "routine" | "service";
+      fallback?: boolean; template?: boolean }
   | { status: "review"; reason: string; lane?: "routine" | "service" }
-  | { status: "queued" | "working"; lane?: "routine" | "service" }
+  | { status: "queued" | "working"; lane?: "routine" | "service"; routing?: boolean }
   | { status: "failed"; error?: string }
   | { status: "idle" | "disabled" };
 
@@ -175,12 +176,14 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
       {pending && <p role="status" className="text-sm text-on-surface-variant">{question ? "Submitting answer…" : "Retrying…"}</p>}
       {state.status === "queued" && !error && (
         <p role="status" className="text-sm text-on-surface-variant">
-          {state.lane === "service" ? "Queued for Inkling’s service review." : "Queued for the reply assistant."}
+          {state.lane === "service" ? "Queued for Inkling." : "Queued for Qwen."}
         </p>
       )}
       {state.status === "working" && !error && (
         <p role="status" className="text-sm text-on-surface-variant">
-          {state.lane === "service" ? "Inkling is reviewing the service issue…" : "Preparing a reply…"}
+          {state.lane === "service"
+            ? state.routing ? "Inkling is deciding who should handle this message…" : "Inkling is preparing a reply…"
+            : state.routing ? "Qwen is sorting this message…" : "Qwen is preparing a reply…"}
         </p>
       )}
       {state.status === "review" && (
@@ -191,11 +194,12 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
       )}
       {state.status === "draft" && (
         <>
-          {state.lane === "service" && (
+          {!state.template && state.lane === "service" && (
             <p className="text-sm text-on-surface-variant">
               {state.fallback ? "Troubleshooting draft. Inkling couldn’t finish this reply." : "Reviewed with Inkling."}
             </p>
           )}
+          {!state.template && state.lane === "routine" && <p className="text-sm text-on-surface-variant">Drafted by Qwen.</p>}
           <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft, state.subject)} className={primaryButton}>Use draft</button>
         </>
       )}

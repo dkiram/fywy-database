@@ -10,7 +10,7 @@ import type { AccountTool } from "./websiteMessageAiAccount.js";
 import { isWebsiteStaffTool } from "./websiteMessageStaffActions.js";
 
 type Lane = "routine" | "service";
-type AiJob = { message_id: string; run_id: string; lookup_tools: AccountTool[]; attempts: number };
+type AiJob = { message_id: string; run_id: string; lookup_tools: AccountTool[]; attempts: number; routing_complete: boolean };
 type StaffQuestion = { type: "yes_no" | "text"; question: string };
 const workerFailures = ["context_unavailable", "model_timeout", "model_unavailable", "model_rejected",
   "output_limit", "invalid_output", "worker_timeout", "worker_failed"] as const;
@@ -23,9 +23,10 @@ class WorkerError extends Error {
 
 type AiOutput =
   | { status: "question"; question: StaffQuestion }
-  | { status: "draft"; draft: string; subject: string; fallback?: boolean; suggestedTool?: "update_customer_email" | "create_service_ticket" }
+  | { status: "draft"; draft: string; subject: string; fallback?: boolean; template?: boolean;
+      suggestedTool?: "update_customer_email" | "create_service_ticket" }
   | { status: "review"; reason: string };
-type WorkerOutput = AiOutput | { status: "route_service"; lookups: AccountTool[]; requiresLiveOutage: boolean };
+type WorkerOutput = AiOutput | { status: "route"; lane: Lane; lookups: AccountTool[]; requiresLiveOutage: boolean };
 type State =
   | (Exclude<AiOutput, { status: "question" }> & { lane?: Lane })
   | { status: "question"; question: StaffQuestion & { id: string } }
@@ -37,9 +38,11 @@ type SavedState = {
   answers: (SavedAnswer & { employeeId: string })[];
   state_changed_at: Date | null;
   worker_lane: Lane;
+  routing_complete: boolean;
 };
 
 const aiEnabled = () => Boolean(process.env.WEBSITE_MESSAGE_AI_OLLAMA_URL);
+const primaryLane = (): Lane => process.env.WEBSITE_MESSAGE_AI_PRIMARY === "qwen" ? "routine" : "service";
 const eligible = (status: string) => status === "new" || status === "follow_up";
 const effectiveState = `
   CASE WHEN state->>'status' = 'working' AND run_until <= now()
@@ -47,7 +50,7 @@ const effectiveState = `
                  ELSE '{"status":"failed","error":"worker_timeout"}'::jsonb END
        ELSE state END AS state`;
 
-function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<WorkerOutput> {
+function runPython(input: object, lane: Lane, routingComplete: boolean, signal: AbortSignal): Promise<WorkerOutput> {
   const script = process.env.WEBSITE_MESSAGE_AI_SCRIPT
     || fileURLToPath(new URL("../../../tools/website_message_ai.py", import.meta.url));
   return new Promise((resolve, reject) => {
@@ -69,7 +72,8 @@ function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<Work
         if (result.status === "error") {
           return reject(new WorkerError(workerFailures.includes(result.error) ? result.error : "invalid_output"));
         }
-        if (lane === "routine" && result.status === "route_service" && Array.isArray(result.lookups)
+        if (!routingComplete && result.status === "route" && (result.lane === "routine" || result.lane === "service")
+            && Array.isArray(result.lookups)
             && result.lookups.length <= 4 && result.lookups.every(isAccountTool)
             && typeof result.requiresLiveOutage === "boolean") {
           return resolve(result);
@@ -82,6 +86,7 @@ function runPython(input: object, lane: Lane, signal: AbortSignal): Promise<Work
             typeof result.subject === "string" && result.subject.trim() && result.subject.length <= 100 &&
             !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(result.subject) &&
             (result.fallback === undefined || typeof result.fallback === "boolean") &&
+            (result.template === undefined || typeof result.template === "boolean") &&
             (result.suggestedTool === undefined || isWebsiteStaffTool(result.suggestedTool))) {
           return resolve(result);
         }
@@ -107,17 +112,18 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
     const result = await runPython({
       context_url: `http://127.0.0.1:${port}/internal/website-message-ai/${messageId}`,
       run_token: runId,
-      lane, lookups: job.lookup_tools,
-    }, lane, signal);
-    if (result.status === "route_service") {
+      lane, lookups: job.lookup_tools, routing_complete: job.routing_complete,
+    }, lane, job.routing_complete, signal);
+    if (result.status === "route") {
       if (result.requiresLiveOutage) {
         state = { status: "review", reason: "Check live outage information before replying." };
       } else {
         await pool.query(
-          `UPDATE public.website_message_ai SET state = '{"status":"queued","lane":"service"}',
-               worker_lane = 'service', lookup_tools = $3, attempts = 0, run_until = now(), state_changed_at = now()
+          `UPDATE public.website_message_ai SET state = jsonb_build_object('status', 'queued', 'lane', $3::text),
+               worker_lane = $3, lookup_tools = $4, routing_complete = true,
+               attempts = 0, run_until = now(), state_changed_at = now()
            WHERE message_id = $1 AND run_id = $2 AND run_until > now()`,
-          [messageId, runId, result.lookups],
+          [messageId, runId, result.lane, result.lookups],
         );
         return;
       }
@@ -150,6 +156,7 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
 
 async function claimJob(lane: Lane): Promise<AiJob | undefined> {
   const client = await pool.connect();
+  const intakeLane = primaryLane();
   try {
     await client.query("BEGIN");
     const lock = await client.query<{ acquired: boolean }>(
@@ -167,35 +174,37 @@ async function claimJob(lane: Lane): Promise<AiJob | undefined> {
       await client.query("COMMIT");
       return;
     }
-    if (lane === "routine") {
+    if (lane === intakeLane) {
       // Admit live website submissions oldest first. Imported messages can
       // still enter the queue when a staff member opens them.
       await client.query(
-        `INSERT INTO public.website_message_ai (message_id, state, run_id, run_until)
-         SELECT m.message_id, '{"status":"queued","lane":"routine"}', $1, now()
+        `INSERT INTO public.website_message_ai (message_id, state, run_id, run_until, worker_lane)
+         SELECT m.message_id, jsonb_build_object('status', 'queued', 'lane', $2::text), $1, now(), $2
          FROM public.website_contact_messages m
          WHERE m.source = 'website' AND m.status = 'new'
            AND NOT EXISTS (SELECT 1 FROM public.website_message_ai ai WHERE ai.message_id = m.message_id)
          ORDER BY m.submitted_at, m.message_id LIMIT 1 FOR KEY SHARE OF m SKIP LOCKED
-         ON CONFLICT (message_id) DO NOTHING`, [randomUUID()],
+         ON CONFLICT (message_id) DO NOTHING`, [randomUUID(), intakeLane],
       );
     }
     const claimed = await client.query<AiJob>(
       `WITH candidate AS (
          SELECT ai.message_id FROM public.website_message_ai ai
          JOIN public.website_contact_messages m USING (message_id)
-         WHERE ai.worker_lane = $1 AND m.status IN ('new', 'follow_up')
+         WHERE (CASE WHEN ai.routing_complete THEN ai.worker_lane ELSE $4::text END) = $1
+           AND m.status IN ('new', 'follow_up')
            AND ((ai.state->>'status' = 'queued' AND ai.run_until <= now())
                 OR (ai.state->>'status' = 'working' AND ai.run_until <= now() AND ai.attempts < 2))
          ORDER BY m.submitted_at, m.message_id
          LIMIT 1 FOR UPDATE OF ai SKIP LOCKED
        )
        UPDATE public.website_message_ai ai
-       SET state = jsonb_build_object('status', 'working', 'lane', $1::text), run_id = $2,
+       SET state = jsonb_build_object('status', 'working', 'lane', $1::text, 'routing', NOT ai.routing_complete),
+           worker_lane = $1, run_id = $2,
            run_until = now() + ($3::int * interval '1 second'), attempts = ai.attempts + 1
        FROM candidate WHERE ai.message_id = candidate.message_id
-       RETURNING ai.message_id, ai.run_id, ai.lookup_tools, ai.attempts`,
-      [lane, randomUUID(), lane === "service" ? 700 : 310],
+       RETURNING ai.message_id, ai.run_id, ai.lookup_tools, ai.attempts, ai.routing_complete`,
+      [lane, randomUUID(), lane === "service" ? 700 : 310, intakeLane],
     );
     await client.query("COMMIT");
     return claimed.rows[0];
@@ -282,7 +291,7 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
       return res.json({ status: "disabled" });
     }
     const saved = await client.query<SavedState>(
-      `SELECT ${effectiveState}, answers, state_changed_at, worker_lane
+      `SELECT ${effectiveState}, answers, state_changed_at, worker_lane, routing_complete
        FROM public.website_message_ai WHERE message_id = $1 FOR UPDATE`,
       [messageId],
     );
@@ -330,14 +339,14 @@ export async function advanceWebsiteMessageAi(req: Request, res: Response) {
       return res.json(state);
     }
 
-    const queued = { status: "queued", lane: saved.rows[0]?.worker_lane ?? "routine" };
+    const queued = { status: "queued", lane: saved.rows[0]?.routing_complete ? saved.rows[0].worker_lane : primaryLane() };
     await client.query(
-      `INSERT INTO public.website_message_ai (message_id, state, answers, run_id, run_until)
-       VALUES ($1, $2::jsonb, $3::jsonb, $4, now())
+      `INSERT INTO public.website_message_ai (message_id, state, answers, run_id, run_until, worker_lane)
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, now(), $5)
        ON CONFLICT (message_id) DO UPDATE SET state = EXCLUDED.state, answers = EXCLUDED.answers,
-           run_id = EXCLUDED.run_id, run_until = EXCLUDED.run_until, attempts = 0,
+           run_id = EXCLUDED.run_id, run_until = EXCLUDED.run_until, worker_lane = EXCLUDED.worker_lane, attempts = 0,
            state_changed_at = now()`,
-      [messageId, JSON.stringify(queued), JSON.stringify(answers), randomUUID()],
+      [messageId, JSON.stringify(queued), JSON.stringify(answers), randomUUID(), queued.lane],
     );
     await client.query("COMMIT");
     return res.status(202).json(queued);

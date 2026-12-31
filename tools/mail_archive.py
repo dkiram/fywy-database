@@ -420,9 +420,12 @@ def call_ollama(model, incoming, sources, *, task_prompt="", repair_placeholder=
         ],
     }
     response = ollama_response(payload, timeout=timeout, base_url=base_url)
-    if response.get("done_reason") == "length":
-        raise OllamaIncompleteReply("Ollama stopped before completing the reply.")
-    return json.loads(response["message"]["content"])
+    try:
+        return json.loads(response["message"]["content"])
+    except json.JSONDecodeError as error:
+        if response.get("done_reason") == "length":
+            raise OllamaIncompleteReply("Ollama stopped before completing the reply.") from error
+        raise
 
 
 def ollama_response(payload, *, timeout, base_url="http://127.0.0.1:11434"):
