@@ -43,6 +43,12 @@ type SavedState = {
 
 const aiEnabled = () => Boolean(process.env.WEBSITE_MESSAGE_AI_OLLAMA_URL);
 const primaryLane = (): Lane => process.env.WEBSITE_MESSAGE_AI_PRIMARY === "qwen" ? "routine" : "service";
+const workerBudgetSeconds = {
+  routine: { routing: 290, draft: 290 },
+  // The draft can use 20 minutes plus a 5-minute retry and context lookups.
+  service: { routing: 680, draft: 26 * 60 },
+};
+const leaseGraceSeconds = 20;
 const eligible = (status: string) => status === "new" || status === "follow_up";
 const effectiveState = `
   CASE WHEN state->>'status' = 'working' AND run_until <= now()
@@ -62,7 +68,7 @@ function runPython(input: object, lane: Lane, routingComplete: boolean, signal: 
         WEBSITE_MESSAGE_AI_SERVICE_MODEL: process.env.WEBSITE_MESSAGE_AI_SERVICE_MODEL,
       },
       encoding: "utf8",
-      timeout: lane === "service" ? 680_000 : 290_000,
+      timeout: workerBudgetSeconds[lane][routingComplete ? "draft" : "routing"] * 1000,
       maxBuffer: 64_000,
       signal,
     }, (error, stdout) => {
@@ -157,6 +163,7 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
 async function claimJob(lane: Lane): Promise<AiJob | undefined> {
   const client = await pool.connect();
   const intakeLane = primaryLane();
+  const budget = workerBudgetSeconds[lane];
   try {
     await client.query("BEGIN");
     const lock = await client.query<{ acquired: boolean }>(
@@ -201,10 +208,11 @@ async function claimJob(lane: Lane): Promise<AiJob | undefined> {
        UPDATE public.website_message_ai ai
        SET state = jsonb_build_object('status', 'working', 'lane', $1::text, 'routing', NOT ai.routing_complete),
            worker_lane = $1, run_id = $2,
-           run_until = now() + ($3::int * interval '1 second'), attempts = ai.attempts + 1
+           run_until = now() + ((CASE WHEN ai.routing_complete THEN $3::int ELSE $5::int END) * interval '1 second'),
+           attempts = ai.attempts + 1
        FROM candidate WHERE ai.message_id = candidate.message_id
        RETURNING ai.message_id, ai.run_id, ai.lookup_tools, ai.attempts, ai.routing_complete`,
-      [lane, randomUUID(), lane === "service" ? 700 : 310, intakeLane],
+      [lane, randomUUID(), budget.draft + leaseGraceSeconds, intakeLane, budget.routing + leaseGraceSeconds],
     );
     await client.query("COMMIT");
     return claimed.rows[0];

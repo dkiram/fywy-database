@@ -28,6 +28,9 @@ from mail_archive import (
     validate_decision,
 )
 
+INKLING_DRAFT_TIMEOUT = 20 * 60
+INKLING_DRAFT_RETRY_TIMEOUT = 5 * 60
+
 SIGN_OFF = "Best,\nJolyne\nFywy Wireless Team"
 WELCOME_SUBJECT = "Thanks for reaching out to Fywy Wireless"
 GREETING_ONLY = re.compile(
@@ -399,7 +402,7 @@ def next_step(case, *, lane="routine", account_sources=(), private_ids=()):
     options = {
         "system_instructions": WEBSITE_PROMPT,
         "base_url": os.environ["WEBSITE_MESSAGE_AI_OLLAMA_URL"],
-        "timeout": 120 if fallback else (600 if lane == "service" else 110),
+        "timeout": 120 if fallback else (INKLING_DRAFT_TIMEOUT if lane == "service" else 110),
     }
     try:
         result = call_ollama(
@@ -419,7 +422,7 @@ def next_step(case, *, lane="routine", account_sources=(), private_ids=()):
         if fallback:
             return fallback
         result = call_ollama(
-            model, incoming, sources, **{**options, "timeout": 40 if lane == "service" else 55},
+            model, incoming, sources, **{**options, "timeout": INKLING_DRAFT_RETRY_TIMEOUT if lane == "service" else 55},
             task_prompt=(
                 "\nKeep the draft to one or two sentences. Answer only from the references, "
                 "including any staff answers. Otherwise choose review.\n"
