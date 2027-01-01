@@ -176,14 +176,12 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
       {pending && <p role="status" className="text-sm text-on-surface-variant">{question ? "Submitting answer…" : "Retrying…"}</p>}
       {state.status === "queued" && !error && (
         <p role="status" className="text-sm text-on-surface-variant">
-          {state.lane === "service" ? "Queued for Inkling." : "Queued for Qwen."}
+          Queued for Jolyne.
         </p>
       )}
       {state.status === "working" && !error && (
         <p role="status" className="text-sm text-on-surface-variant">
-          {state.lane === "service"
-            ? state.routing ? "Inkling is deciding who should handle this message…" : "Inkling is preparing a reply…"
-            : state.routing ? "Qwen is sorting this message…" : "Qwen is preparing a reply…"}
+          {state.routing ? "Jolyne is sorting this message…" : "Jolyne is preparing a reply…"}
         </p>
       )}
       {state.status === "review" && (
@@ -194,12 +192,9 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
       )}
       {state.status === "draft" && (
         <>
-          {!state.template && state.lane === "service" && (
-            <p className="text-sm text-on-surface-variant">
-              {state.fallback ? "Troubleshooting draft. Inkling couldn’t finish this reply." : "Reviewed with Inkling."}
-            </p>
+          {!state.template && state.fallback && (
+            <p className="text-sm text-on-surface-variant">Troubleshooting draft. Jolyne couldn’t finish this reply.</p>
           )}
-          {!state.template && state.lane === "routine" && <p className="text-sm text-on-surface-variant">Drafted by Qwen.</p>}
           <button type="button" disabled={!canUseDraft} onClick={() => onUseDraft?.(state.draft, state.subject)} className={primaryButton}>Use draft</button>
         </>
       )}

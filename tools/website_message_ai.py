@@ -120,11 +120,9 @@ valid, a ticket as proof of a live outage, or a posted balance as a projection.
 If a serious service issue needs live outage or device checks, choose review
 and name the check for staff instead of guessing.
 
-Use the Apple service framework for customer-facing replies. Approach with
-a warm greeting and acknowledge the specific frustration. Probe with one
-focused question if a fact is missing. Present an actionable step in everyday
-words. Listen by addressing any concern the customer has already raised. End
-with a clear next step and Jolyne's sign-off added by the app.
+Write customer replies like a friendly person at the front desk: plain,
+warm, everyday words and contractions. Be kind without overdoing it.
+If a step would help, give it. If a fact is missing, ask one question.
 
 Staff-approved support guidance can be reused for matching questions. Apply
 only relevant guidance and prefer the current case and its staff answers when
@@ -148,14 +146,26 @@ connection dropping" or "Your question about Friday office hours." Omit names,
 account numbers, receipt numbers, and amounts from the subject. Use a general
 welcome subject if the customer hasn't shared a topic yet.
 
-In the body, greet the customer by their first name if provided. Thank them
-for reaching out through the website and acknowledge their actual question
-before giving the answer or a useful next step. Mention the topic in your own
-words. Introduce yourself as Jolyne on a first reply if it feels natural.
-Keep it short and give one focused question if details are missing. Never
-invent a topic. Put only the body in draft. The app adds the signature.
-Use intent service_issue for service faults, inquiry for general requests,
-and other otherwise. Keep the reason short and free of personal details.
+In the body:
+- Start with "Hi [first name]," or "Hi there,".
+- Thank them briefly, then go straight to the answer. Don't repeat their
+  question back to them.
+- Don't introduce yourself; the sign-off already has your name.
+- If the answer is no, say so gently. Offer another option only if the
+  references give one. Never make up a location or process.
+- Say "I checked with our staff" only if there is a staff answer.
+- Don't end with a generic offer of more help.
+- Usually 2 to 3 short sentences. The app adds the signature.
+
+Style example (fictional, never cite):
+Hi Sam,
+
+Thanks for reaching out. I checked with our staff, and unfortunately the
+East office doesn't accept box returns.
+
+Never invent a topic. Use intent service_issue for service faults, inquiry
+for general requests, and other otherwise. Keep the reason short and free
+of personal details.
 """
 
 ROUTING_PROMPT = """Classify a Fywy Wireless website contact message. Return only JSON.
@@ -401,6 +411,7 @@ def next_step(case, *, lane="routine", account_sources=(), private_ids=()):
     fallback = simple_connection_draft(case, account_sources) if lane == "service" else None
     options = {
         "system_instructions": WEBSITE_PROMPT,
+        "num_predict": 256,
         "base_url": os.environ["WEBSITE_MESSAGE_AI_OLLAMA_URL"],
         "timeout": 120 if fallback else (INKLING_DRAFT_TIMEOUT if lane == "service" else 110),
     }
@@ -416,21 +427,27 @@ def next_step(case, *, lane="routine", account_sources=(), private_ids=()):
             response_format=website_response_format(sources, can_ask),
             extra_data={"customer_first_name": message["first_name"], "can_ask_staff": can_ask},
             continuation=staff_tool_turns(mask_identifiers(staff_sources)),
-            num_predict=320 if fallback else 900,
         )
     except OllamaIncompleteReply:
         if fallback:
             return fallback
-        result = call_ollama(
-            model, incoming, sources, **{**options, "timeout": INKLING_DRAFT_RETRY_TIMEOUT if lane == "service" else 55},
-            task_prompt=(
-                "\nKeep the draft to one or two sentences. Answer only from the references, "
-                "including any staff answers. Otherwise choose review.\n"
-            ),
-            response_format=website_response_format(sources, can_ask=False),
-            extra_data={"customer_first_name": message["first_name"], "can_ask_staff": False,
-                        "latest_staff_answer": staff_sources[-1] if staff_sources else None},
-        )
+        try:
+            result = call_ollama(
+                model, incoming, sources, **{**options, "timeout": INKLING_DRAFT_RETRY_TIMEOUT if lane == "service" else 55},
+                task_prompt=(
+                    "\nKeep the draft to one or two sentences. Answer only from the references, "
+                    "including any staff answers. Otherwise choose review.\n"
+                ),
+                response_format=website_response_format(sources, can_ask=False),
+                extra_data={"customer_first_name": message["first_name"], "can_ask_staff": False,
+                            "latest_staff_answer": staff_sources[-1] if staff_sources else None},
+            )
+        except URLError as error:
+            if not isinstance(error.reason, (TimeoutError, socket.timeout)):
+                raise
+            return {"status": "review", "reason": "The AI timed out while drafting. Please review the message."}
+        except (OllamaIncompleteReply, TimeoutError, socket.timeout, json.JSONDecodeError):
+            return {"status": "review", "reason": "The AI could not finish a draft. Please review the message."}
     except (TimeoutError, socket.timeout, URLError):
         if fallback:
             return fallback
