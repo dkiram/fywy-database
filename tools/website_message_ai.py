@@ -166,6 +166,10 @@ East office doesn't accept box returns.
 Never invent a topic. Use intent service_issue for service faults, inquiry
 for general requests, and other otherwise. Keep the reason short and free
 of personal details.
+
+If the customer mentions a payment, acknowledge it and its date in the reply.
+Don't say it was received unless the records show it, and never say something
+was "noted" or updated unless that actually happened.
 """
 
 ROUTING_PROMPT = """Classify a Fywy Wireless website contact message. Return only JSON.
