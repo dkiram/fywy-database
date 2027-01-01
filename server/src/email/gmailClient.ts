@@ -14,6 +14,7 @@ type AutomatedEmail = {
   subject: string;
   messageIdKey: string;
   plainText: string;
+  automated?: boolean;
   html?: string;
   inlineImages?: Array<{
     contentId: string;
@@ -84,7 +85,7 @@ export async function sendAutomatedEmail(
   const auth = new google.auth.OAuth2(config.clientId, config.clientSecret);
   auth.setCredentials({ refresh_token: config.refreshToken });
   const gmail = google.gmail({ version: "v1", auth });
-  const raw = buildMimeMessage(config, email, sender !== "support");
+  const raw = buildMimeMessage(config, email, email.automated ?? sender !== "support");
   const result = await gmail.users.messages.send(
     { userId: "me", requestBody: { raw } },
     { timeout: 20_000, ...(sender === "support" ? { retry: false } : {}) },

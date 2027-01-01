@@ -199,8 +199,8 @@ websiteIntakeRouter.post("/contact", json, async (req, res) => {
     const emailError = await validateEmail(email);
     if (emailError) return res.status(emailError.status).json({ error: emailError.error, field: "email" });
     await pool.query(
-      `INSERT INTO public.website_contact_messages (submission_id, first_name, last_name, email, telephone, message)
-       VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (submission_id) DO NOTHING`,
+      `INSERT INTO public.website_contact_messages (submission_id, first_name, last_name, email, telephone, message, autonomous_reply)
+       VALUES ($1, $2, $3, $4, $5, $6, true) ON CONFLICT (submission_id) DO NOTHING`,
       [submissionId, firstName, lastName, email, telephone || null, message]
     );
     return res.status(201).json({ success: true });

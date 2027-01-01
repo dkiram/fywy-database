@@ -13,7 +13,7 @@ export type SavedAnswer = {
 
 type Event = {
   id: string;
-  kind: "ai_question" | "staff_answer" | "ai_draft" | "staff_reply" | "staff_action";
+  kind: "ai_question" | "staff_answer" | "ai_draft" | "staff_reply" | "staff_action" | "jolyne_reply" | "jolyne_action" | "delivery_review";
   text: string;
   subject?: string | null;
   date: string | null;
@@ -36,27 +36,29 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
   if (!validWebsiteMessageId(messageId)) return res.status(400).json({ error: "Invalid message." });
   try {
     const result = await pool.query<{
+      status: string;
       submitted_at: Date;
       answers: SavedAnswer[] | null;
       draft: string | null;
       draft_subject: string | null;
       draft_date: Date | null;
-      replies: { id: string; text: string; date: string; subject: string }[];
-      actions: { id: string; text: string; date: string }[];
+      replies: { id: string; text: string; date: string; subject: string; automatic: boolean; uncertain: boolean }[];
+      actions: { id: string; text: string; date: string; automatic: boolean }[];
     }>(
-      `SELECT m.submitted_at, ai.answers, ai.state->>'draft' AS draft,
+      `SELECT m.status, m.submitted_at, ai.answers, ai.state->>'draft' AS draft,
               ai.state->>'subject' AS draft_subject, ai.state_changed_at AS draft_date,
               replies.items AS replies, actions.items AS actions
        FROM public.website_contact_messages m
        LEFT JOIN public.website_message_ai ai USING (message_id)
        CROSS JOIN LATERAL (
-         SELECT coalesce(jsonb_agg(jsonb_build_object('id', request_id, 'text', body, 'date', sent_at, 'subject', subject)
+         SELECT coalesce(jsonb_agg(jsonb_build_object('id', request_id, 'text', body, 'date', coalesce(sent_at,created_at), 'subject', subject,
+                                   'automatic', automatic_kind IS NOT NULL, 'uncertain', delivery_state='review')
                                    ORDER BY sent_at, request_id), '[]'::jsonb) AS items
          FROM public.website_message_replies
-         WHERE message_id = m.message_id AND sent_at IS NOT NULL
+         WHERE message_id = m.message_id AND (sent_at IS NOT NULL OR delivery_state='review')
        ) replies
        CROSS JOIN LATERAL (
-         SELECT coalesce(jsonb_agg(jsonb_build_object('id', request_id, 'text', summary, 'date', created_at)
+         SELECT coalesce(jsonb_agg(jsonb_build_object('id', request_id, 'text', summary, 'date', created_at, 'automatic', by_jolyne)
                                    ORDER BY created_at, request_id), '[]'::jsonb) AS items
          FROM public.website_message_staff_actions WHERE message_id = m.message_id
        ) actions WHERE m.message_id = $1`,
@@ -84,13 +86,13 @@ export async function getWebsiteMessageHistory(req: Request, res: Response) {
         date: row.draft_date?.toISOString() ?? null }, lastAnswer);
     }
     for (const reply of row.replies) {
-      add({ ...reply, id: `reply-${reply.id}`, kind: "staff_reply" }, lastAnswer);
+      add({ ...reply, id: `reply-${reply.id}`, kind: reply.uncertain ? "delivery_review" : reply.automatic ? "jolyne_reply" : "staff_reply" }, lastAnswer);
     }
     for (const action of row.actions) {
-      add({ ...action, id: `action-${action.id}`, kind: "staff_action" }, lastAnswer);
+      add({ ...action, id: `action-${action.id}`, kind: action.automatic ? "jolyne_action" : "staff_action" }, lastAnswer);
     }
     ordered.sort((left, right) => left.time - right.time);
-    return res.json({ events: ordered.map(({ event }) => event) });
+    return res.json({ status: row.status, events: ordered.map(({ event }) => event) });
   } catch {
     console.error("Could not load website message conversation", messageId);
     return res.status(500).json({ error: "Could not load the conversation history." });
@@ -106,13 +108,14 @@ export async function getWebsiteMessageAiContext(req: Request, res: Response) {
   }
   try {
     const result = await pool.query<{
+      autonomous_reply: boolean;
       message: { first_name: string; body: string; submitted_at: string };
       answers: SavedAnswer[];
       replies: { date: string; body: string }[];
       guidance: { question: string; answer: string; date: string }[];
       actions: { text: string; date: string }[];
     }>(
-      `SELECT jsonb_build_object('first_name', left(m.first_name, 120), 'body', left(m.message, 8000),
+      `SELECT m.autonomous_reply, jsonb_build_object('first_name', left(m.first_name, 120), 'body', left(m.message, 8000),
                                  'submitted_at', m.submitted_at) AS message, ai.answers,
               replies.items AS replies, guidance.items AS guidance, actions.items AS actions
        FROM public.website_message_ai ai
@@ -154,7 +157,7 @@ export async function getWebsiteMessageAiContext(req: Request, res: Response) {
     const row = result.rows[0];
     if (!row) return res.sendStatus(404);
     const history = row.answers.map(({ type, question, answer, date }) => ({ type, question, answer, date }));
-    return res.json({ message: row.message, replies: row.replies, history, guidance: row.guidance, actions: row.actions });
+    return res.json({ autonomous_reply: row.autonomous_reply, message: row.message, replies: row.replies, history, guidance: row.guidance, actions: row.actions });
   } catch {
     console.error("Could not load website message context", messageId);
     return res.sendStatus(500);

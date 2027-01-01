@@ -483,8 +483,11 @@ applicationsRouter.get("/website-contact-messages", requireAuth, requireApplicat
 
   try {
     const result = await pool.query(
-      `SELECT message_id, first_name, last_name, email, telephone, message, submitted_at, status, source
-       FROM public.website_contact_messages
+      `SELECT message_id, first_name, last_name, email, telephone, message, submitted_at, status, source,
+         (SELECT left(r.body,240) FROM public.website_message_replies r
+          WHERE r.message_id=m.message_id AND r.automatic_kind IS NOT NULL AND r.sent_at IS NOT NULL
+          ORDER BY r.sent_at DESC LIMIT 1) AS jolyne_reply
+       FROM public.website_contact_messages m
        WHERE ($1::BIGINT IS NULL OR (submitted_at, message_id) < (
          SELECT submitted_at, message_id FROM public.website_contact_messages WHERE message_id = $1
        ))

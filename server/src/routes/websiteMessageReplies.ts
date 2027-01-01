@@ -23,7 +23,7 @@ export async function replyToWebsiteMessage(req: Request, res: Response) {
   const employeeId = req.session.employee!.employeeId;
   try {
     const existing = await pool.query(
-      "SELECT email FROM public.website_contact_messages WHERE message_id = $1",
+      "SELECT email, autonomous_reply FROM public.website_contact_messages WHERE message_id = $1",
       [messageId],
     );
     if (!existing.rowCount) return res.status(404).json({ error: "Message not found." });
@@ -34,11 +34,33 @@ export async function replyToWebsiteMessage(req: Request, res: Response) {
       return res.status(422).json({ error: "This message has no valid email address for a reply." });
     }
 
-    const reserved = await pool.query(
-      `INSERT INTO public.website_message_replies (request_id, message_id, employee_id, recipient_email, body, subject)
-       VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING request_id`,
-      [requestId, messageId, employeeId, recipient, body, title],
-    );
+    const insert = `INSERT INTO public.website_message_replies (request_id, message_id, employee_id, recipient_email, body, subject)
+       VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING request_id`;
+    const values = [requestId, messageId, employeeId, recipient, body, title];
+    let reserved;
+    if (existing.rows[0].autonomous_reply) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT 1 FROM public.website_contact_messages WHERE message_id=$1 FOR UPDATE", [messageId]);
+        const pending = await client.query(
+          `SELECT 1 FROM public.website_message_replies WHERE message_id=$1 AND delivery_state IN ('pending','sending')`, [messageId],
+        );
+        if (pending.rowCount) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({ error: "Jolyne is sending a reply. Check the conversation before sending another." });
+        }
+        reserved = await client.query(insert, values);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    } else {
+      reserved = await pool.query(insert, values);
+    }
 
     if (!reserved.rowCount) {
       const sent = await pool.query(

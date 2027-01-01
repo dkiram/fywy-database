@@ -18,7 +18,7 @@ test("website replies use the support mailbox and record delivery once", async (
       providerCalls += 1;
       assert.equal(options.retry, false);
       const mime = Buffer.from(requestBody.raw, "base64url").toString();
-      assert.match(mime, /^From: FYWY Cable <spc@fywycable\.com>\r\nTo: customer@example.com\r\n/);
+      assert.match(mime, /^From: Fywy Wireless <spc@fywycable\.com>\r\nTo: customer@example.com\r\n/);
       assert.doesNotMatch(mime, /Auto-Submitted:/);
       assert.equal(Buffer.from(mime.split("\r\n\r\n")[1], "base64").toString(), "Thanks for writing.");
       if (providerFailure) throw { response: { status: providerFailure } };

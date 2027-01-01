@@ -159,7 +159,7 @@ export default function MessageAccountLink({ messageId, onChange, disabled, orig
               ) : <p className="text-sm text-on-surface-variant">No accounts found.</p>)}
             </>
           )}
-          <p className="text-xs text-on-surface-variant">Verify the sender’s account before linking it for the AI.</p>
+          <p className="text-xs text-on-surface-variant">Verify the sender’s identity and reply address through a trusted account contact before linking. Jolyne can act on this message once linked.</p>
         </>
       ))}
       {pending && <p role="status" className="text-sm text-on-surface-variant">Checking account…</p>}

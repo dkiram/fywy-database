@@ -40,6 +40,7 @@ type ContactMessage = {
   email: string;
   telephone: string | null;
   message: string;
+  jolyne_reply?: string | null;
   submitted_at: string;
   status: MessageStatus;
   source: "airtable" | "website";
@@ -185,6 +186,12 @@ function MessageDialog({ message, onClose, onStatusChange }: {
             original={message.message}
             submittedAt={message.submitted_at}
             revision={historyRevision}
+            onStatus={value => {
+              if (messageStatuses.includes(value as MessageStatus) && value !== message.status) {
+                setStatus(value as MessageStatus);
+                onStatusChange(value as MessageStatus);
+              }
+            }}
             formatDate={date => submittedAt.format(new Date(date))}
           />
 
@@ -305,11 +312,11 @@ function MessagesPage() {
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
 
-  const load = useCallback(async (before?: string) => {
+  const load = useCallback(async (before?: string, background = false) => {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setLoading(true);
+    if (!background) setLoading(true);
     setError("");
     try {
       const params = new URLSearchParams();
@@ -334,6 +341,14 @@ function MessagesPage() {
     void load();
     return () => request.current?.abort();
   }, [load]);
+
+  useEffect(() => {
+    if (selected || loading || messages.length > 20) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void load(undefined, true);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [selected, loading, messages.length, load]);
 
   function updateSelectedStatus(status: MessageStatus) {
     if (!selected) return;
@@ -381,7 +396,10 @@ function MessagesPage() {
                 <span className="block truncate text-sm font-semibold text-on-surface">{item.first_name} {item.last_name}</span>
                 <span className="mt-0.5 block truncate text-xs text-on-surface-variant">{item.email}</span>
               </span>
-              <span className="line-clamp-2 break-words text-sm text-on-surface-variant sm:line-clamp-1">{item.message}</span>
+              <span className="min-w-0 text-sm text-on-surface-variant">
+                <span className="line-clamp-2 break-words sm:line-clamp-1">{item.message}</span>
+                {item.jolyne_reply && <span className="mt-1 block truncate"><strong>Jolyne:</strong> {item.jolyne_reply}</span>}
+              </span>
             </span>
             <span className="flex shrink-0 flex-col items-end gap-1.5">
               <StatusBadge status={item.status} />

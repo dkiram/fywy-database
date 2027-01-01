@@ -9,8 +9,10 @@ import { isAccountTool } from "./websiteMessageAiAccount.js";
 import type { AccountTool } from "./websiteMessageAiAccount.js";
 import { isWebsiteStaffTool } from "./websiteMessageStaffActions.js";
 
+import { deliverWebsiteReply, prepareAutomaticReply, requestedEmail } from "./websiteMessageAutomation.js";
+
 type Lane = "routine" | "service";
-type AiJob = { message_id: string; run_id: string; lookup_tools: AccountTool[]; attempts: number; routing_complete: boolean };
+type AiJob = { customer_request: string | null; message_id: string; run_id: string; lookup_tools: AccountTool[]; attempts: number; routing_complete: boolean };
 type StaffQuestion = { type: "yes_no" | "text"; question: string };
 const workerFailures = ["context_unavailable", "model_timeout", "model_unavailable", "model_rejected",
   "output_limit", "invalid_output", "worker_timeout", "worker_failed"] as const;
@@ -32,7 +34,7 @@ type State =
   | { status: "question"; question: StaffQuestion & { id: string } }
   | { status: "queued" | "working"; lane?: Lane }
   | { status: "failed"; error?: Failure }
-  | { status: "idle" | "disabled" };
+  | { status: "idle" | "disabled" | "sending" | "sent" };
 type SavedState = {
   state: State;
   answers: (SavedAnswer & { employeeId: string })[];
@@ -115,7 +117,10 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
   let retryDelay = 0;
   const started = Date.now();
   try {
-    const result = await runPython({
+    const result: WorkerOutput = job.customer_request && requestedEmail(job.customer_request)
+      ? { status: "draft", subject: "Your account email update", draft: "Thanks for your request.",
+          suggestedTool: "update_customer_email" }
+      : await runPython({
       context_url: `http://127.0.0.1:${port}/internal/website-message-ai/${messageId}`,
       run_token: runId,
       lane, lookups: job.lookup_tools, routing_complete: job.routing_complete,
@@ -151,13 +156,38 @@ async function finishRun(job: AiJob, lane: Lane, port: number, signal: AbortSign
       state = { status: "failed", error };
     }
   }
-  await pool.query(
-    `UPDATE public.website_message_ai SET state = $3::jsonb, state_changed_at = now(),
-         run_until = CASE WHEN $3::jsonb->>'status' = 'queued'
-                          THEN now() + ($4::int * interval '1 second') ELSE run_until END
-     WHERE message_id = $1 AND run_id = $2 AND run_until > now()`,
-    [messageId, runId, JSON.stringify(state), retryDelay],
-  );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const message = (await client.query(
+      `SELECT autonomous_reply, source, first_name, email, message, ai_customer_id AS account,
+              ai_customer_verified_at IS NOT NULL AS verified FROM public.website_contact_messages
+       WHERE message_id=$1 AND status IN ('new','follow_up') FOR UPDATE`, [messageId],
+    )).rows[0];
+    const lease = await client.query(
+      `SELECT 1 FROM public.website_message_ai WHERE message_id=$1 AND run_id=$2 AND run_until>now()
+         AND state->>'status'='working' FOR UPDATE`, [messageId, runId],
+    );
+    if (message && lease.rowCount) {
+      if (message.autonomous_reply && message.source === "website" &&
+          (state.status === "draft" || state.status === "question" ||
+            (state.status === "review" && state.reason.startsWith("Verify and link the customer account")))) {
+        state = await prepareAutomaticReply(client, messageId, message, state) ?? state;
+      }
+      await client.query(
+        `UPDATE public.website_message_ai SET state = $2::jsonb, state_changed_at = now(),
+           run_until = CASE WHEN $2::jsonb->>'status' = 'queued'
+                         THEN now() + ($3::int * interval '1 second') ELSE run_until END
+         WHERE message_id=$1`, [messageId, JSON.stringify(state), retryDelay],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function claimJob(lane: Lane): Promise<AiJob | undefined> {
@@ -196,7 +226,8 @@ async function claimJob(lane: Lane): Promise<AiJob | undefined> {
     }
     const claimed = await client.query<AiJob>(
       `WITH candidate AS (
-         SELECT ai.message_id FROM public.website_message_ai ai
+         SELECT ai.message_id, CASE WHEN m.autonomous_reply AND m.source='website' THEN m.message END AS customer_request
+         FROM public.website_message_ai ai
          JOIN public.website_contact_messages m USING (message_id)
          WHERE (CASE WHEN ai.routing_complete THEN ai.worker_lane ELSE $4::text END) = $1
            AND m.status IN ('new', 'follow_up')
@@ -211,7 +242,7 @@ async function claimJob(lane: Lane): Promise<AiJob | undefined> {
            run_until = now() + ((CASE WHEN ai.routing_complete THEN $3::int ELSE $5::int END) * interval '1 second'),
            attempts = ai.attempts + 1
        FROM candidate WHERE ai.message_id = candidate.message_id
-       RETURNING ai.message_id, ai.run_id, ai.lookup_tools, ai.attempts, ai.routing_complete`,
+       RETURNING candidate.customer_request, ai.message_id, ai.run_id, ai.lookup_tools, ai.attempts, ai.routing_complete`,
       [lane, randomUUID(), budget.draft + leaseGraceSeconds, intakeLane, budget.routing + leaseGraceSeconds],
     );
     await client.query("COMMIT");
@@ -240,7 +271,16 @@ export function startWebsiteMessageAiQueue(port: number) {
       running.delete(lane);
     }
   }
+  let delivering = false;
+  async function deliver() {
+    if (delivering || controller.signal.aborted) return;
+    delivering = true;
+    try { await deliverWebsiteReply(); }
+    catch { console.error("Website reply delivery worker failed"); }
+    finally { delivering = false; }
+  }
   const timer = setInterval(() => {
+    void deliver();
     void tick("routine");
     void tick("service");
   }, 2500).unref();
@@ -263,6 +303,7 @@ export async function getWebsiteMessageAi(req: Request, res: Response) {
     );
     const row = result.rows[0];
     if (!row) return res.status(404).json({ error: "Message not found." });
+    if (row.status === "replied" && row.state?.status === "sent") return res.json(row.state);
     return res.json(eligible(row.status) ? row.state ?? { status: "idle" } : { status: "disabled" });
   } catch {
     console.error("Could not load website message AI state", messageId);

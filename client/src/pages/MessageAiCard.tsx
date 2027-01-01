@@ -10,7 +10,7 @@ type AiState =
   | { status: "review"; reason: string; lane?: "routine" | "service" }
   | { status: "queued" | "working"; lane?: "routine" | "service"; routing?: boolean }
   | { status: "failed"; error?: string }
-  | { status: "idle" | "disabled" };
+  | { status: "idle" | "disabled" | "sent" | "sending" };
 
 const primaryButton = "rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary disabled:opacity-50";
 const outlinedButton = "rounded-lg border border-outline-variant px-4 py-2 text-sm font-medium hover:bg-surface-container disabled:opacity-50";
@@ -88,7 +88,7 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (state.status !== "idle" && state.status !== "working" && state.status !== "queued") return;
+    if (state.status !== "idle" && state.status !== "working" && state.status !== "queued" && state.status !== "sending") return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
 
@@ -104,11 +104,12 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
         if (!response.ok) throw new Error(data.error || "Could not load the AI assistant.");
         if (controller.signal.aborted) return;
         setState(data);
+        if (data.status === "sent") onHistoryChange();
         if (data.status === "draft") {
           onHistoryChange();
           onSuggestion(data.suggestedTool ? { tool: data.suggestedTool, subject: data.subject } : null);
         }
-        if (!start && (data.status === "working" || data.status === "queued")) {
+        if (!start && (data.status === "working" || data.status === "queued" || data.status === "sending")) {
           timer = setTimeout(() => void load(false), 2500);
         }
       } catch (failure) {
@@ -154,6 +155,8 @@ export default function MessageAiCard({ messageId, canUseDraft, onUseDraft, onHi
     }
   }
 
+  if (state.status === "sent") return <p role="status">Jolyne sent a reply.</p>;
+  if (state.status === "sending") return <p role="status">Jolyne is sending the reply…</p>;
   if (state.status === "disabled") {
     return <p className="text-sm text-on-surface-variant">The AI reply assistant is unavailable. Check the server’s Ollama configuration.</p>;
   }

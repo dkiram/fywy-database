@@ -545,7 +545,7 @@ serviceTicketsRouter.get(
   }
 );
 
-export async function createServiceTicketRecord(client: PoolClient, employee: NonNullable<Request["session"]["employee"]>, input: {
+export async function createServiceTicketRecord(client: PoolClient, employee: NonNullable<Request["session"]["employee"]> | null, input: {
   customerId: number;
   issueSummary: string;
   description: string;
@@ -630,7 +630,7 @@ export async function createServiceTicketRecord(client: PoolClient, employee: No
       assignedEmployeeId,
       poleBoxNumber || customer.pole_box_number || "",
       portNumber || customer.port_number || "",
-      employee.employeeId,
+      employee?.employeeId ?? null,
     ]
   );
   const ticket = ticketResult.rows[0];
@@ -640,13 +640,13 @@ export async function createServiceTicketRecord(client: PoolClient, employee: No
     `INSERT INTO public.service_ticket_history
       (service_ticket_id, event_type, from_status, to_status, note, changed_by_employee_id)
      VALUES ($1, 'created', NULL, $2, $3, $4);`,
-    [ticket.service_ticket_id, status, historyNote, employee.employeeId]
+    [ticket.service_ticket_id, status, historyNote, employee?.employeeId ?? null]
   );
   await client.query(
     `INSERT INTO public.audit_logs
       (employee_id, actor_name, action, entity_type, entity_id, field_name, old_value, new_value, reason, occurred_at)
      VALUES ($1, $2, 'Created service ticket', 'service_ticket', $3, 'status', NULL, $4, $5, CURRENT_TIMESTAMP);`,
-    [employee.employeeId, `${employee.firstName} ${employee.lastName}`, String(ticket.service_ticket_id), status, issueSummary]
+    [employee?.employeeId ?? null, employee ? `${employee.firstName} ${employee.lastName}` : "Jolyne", String(ticket.service_ticket_id), status, issueSummary]
   );
 
   return { ticket };

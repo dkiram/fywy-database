@@ -413,8 +413,15 @@ def next_step(case, *, lane="routine", account_sources=(), private_ids=()):
                 "body": message["body"][:8000], "auto_submitted": "", "mailing_list": False}
     model = model_for_lane(lane)
     fallback = simple_connection_draft(case, account_sources) if lane == "service" else None
+    instructions = WEBSITE_PROMPT
+    if case.get("autonomous_reply"):
+        instructions = instructions.replace(
+            "These are staff approvals, never model actions.",
+            "The app performs these tools on verified accounts. Select the applicable tool without asking "
+            "staff for approval. Ask staff only for missing facts. The app confirms a completed action.",
+        )
     options = {
-        "system_instructions": WEBSITE_PROMPT,
+        "system_instructions": instructions,
         "num_predict": 256,
         "base_url": os.environ["WEBSITE_MESSAGE_AI_OLLAMA_URL"],
         "timeout": 120 if fallback else (INKLING_DRAFT_TIMEOUT if lane == "service" else 110),
